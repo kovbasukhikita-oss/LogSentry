@@ -1,0 +1,65 @@
+# =====================================================================
+# LogSentry — .gitignore
+# =====================================================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# --- Virtual environments ---
+venv/
+.venv/
+env/
+.env/
+ENV/
+
+# --- Environment & secrets ---
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# --- Offline packages & wheels ---
+offline_packages/
+wheels/
+*.whl
+*.tar.gz
+
+# --- Databases ---
+*.db
+*.sqlite
+*.sqlite3
+*.duckdb
+
+# --- Logs & temp ---
+*.log
+temp/
+tmp/
+
+# --- Archives ---
+*.zip
+
+# --- Testing ---
+.pytest_cache/
+htmlcov/
+.coverage
+
+# --- Byte-compiled ---
+*.egg-info/
+dist/
+build/

@@ -1,0 +1,338 @@
+"""LogSentry — ML anomaly detection engine.
+
+Two-level pipeline:
+1.  **Grouped Hybrid Z-Score** — robust (median / MAD) per-service
+    deviation of ``response_time_ms``, with classical fallback.
+2.  **Multivariate Isolation Forest** — 7-feature matrix capturing
+    latency spikes, error bursts, brute-force patterns, and message
+    length anomalies.
+
+Output columns appended to the DataFrame:
+    ``z_score``, ``iforest_pred``, ``anomaly_score``, ``is_anomaly``,
+    ``anomaly_reason``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import IsolationForest
+
+# ---------------------------------------------------------------------------
+# Level → numeric weight
+# ---------------------------------------------------------------------------
+
+_LEVEL_WEIGHT: dict[str, int] = {
+    "DEBUG": 0,
+    "INFO": 1,
+    "WARN": 2,
+    "ERROR": 3,
+    "CRITICAL": 4,
+}
+
+
+# ---------------------------------------------------------------------------
+# AnomalyDetector
+# ---------------------------------------------------------------------------
+
+class AnomalyDetector:
+    """Stateless detector that enriches a LogSentry DataFrame with
+    anomaly metadata."""
+
+    def __init__(
+        self,
+        z_threshold: float = 3.0,
+        contamination: float = 0.05,
+    ) -> None:
+        self.z_threshold = z_threshold
+        self.contamination = contamination
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def detect(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Run the full detection pipeline and return an enriched copy."""
+        df = df.copy()
+
+        # Edge-case guards
+        if df.empty:
+            for col in ("z_score", "iforest_pred", "anomaly_score", "is_anomaly", "anomaly_reason"):
+                if col == "is_anomaly":
+                    df[col] = pd.Series(dtype="bool")
+                elif col == "iforest_pred":
+                    df[col] = pd.Series(dtype="int64")
+                elif col == "anomaly_reason":
+                    df[col] = pd.Series(dtype="str")
+                else:
+                    df[col] = pd.Series(dtype="float64")
+            return df
+
+        # Level 1 — grouped robust Z-score
+        df = self._compute_z_scores(df)
+
+        # Level 2 — Isolation Forest
+        df = self._isolation_forest(df)
+
+        # Composite flag & reason
+        df = self._classify(df)
+
+        return df
+
+    def get_summary_metrics(self, df: pd.DataFrame) -> dict[str, Any]:
+        """Compute dashboard-level KPI metrics from an enriched DF."""
+        if df.empty:
+            return {
+                "total_events": 0,
+                "error_rate_5xx": 0.0,
+                "auth_failures": 0,
+                "p95_latency": 0.0,
+                "p99_latency": 0.0,
+                "anomaly_count": 0,
+            }
+
+        n = len(df)
+        is_5xx = df["status_code"] >= 500
+        is_auth = df["status_code"].isin([401, 403])
+
+        p95 = float(np.percentile(df["response_time_ms"].values, 95))
+        p99 = float(np.percentile(df["response_time_ms"].values, 99))
+
+        anomaly_col = "is_anomaly" if "is_anomaly" in df.columns else None
+        anomaly_count = int(df[anomaly_col].sum()) if anomaly_col else 0
+
+        return {
+            "total_events": n,
+            "error_rate_5xx": round(float(is_5xx.sum()) / n * 100.0, 2),
+            "auth_failures": int(is_auth.sum()),
+            "p95_latency": round(p95, 2),
+            "p99_latency": round(p99, 2),
+            "anomaly_count": anomaly_count,
+        }
+
+    # ------------------------------------------------------------------
+    # Level 1 — Grouped robust Z-score
+    # ------------------------------------------------------------------
+
+    def _compute_z_scores(self, df: pd.DataFrame) -> pd.DataFrame:
+        rt = df["response_time_ms"].values.astype("float64")
+
+        if len(df) < 2:
+            df["z_score"] = 0.0
+            return df
+
+        z_scores = np.zeros(len(df), dtype="float64")
+        services = df["service"].values
+
+        for svc in np.unique(services):
+            mask = services == svc
+            vals = rt[mask]
+
+            if len(vals) < 2:
+                z_scores[mask] = 0.0
+                continue
+
+            median = np.median(vals)
+            mad = np.median(np.abs(vals - median))
+
+            if mad > 1e-9:
+                z = 0.6745 * (vals - median) / mad
+            else:
+                mean = np.mean(vals)
+                std = np.std(vals, ddof=1)
+                if std > 1e-9:
+                    z = (vals - mean) / std
+                else:
+                    z = np.zeros_like(vals)
+
+            z_scores[mask] = np.maximum(0.0, z)
+
+        df["z_score"] = np.round(z_scores, 2)
+        return df
+
+    # ------------------------------------------------------------------
+    # Level 2 — Isolation Forest
+    # ------------------------------------------------------------------
+
+    def _isolation_forest(self, df: pd.DataFrame) -> pd.DataFrame:
+        n = len(df)
+
+        # Build feature matrix
+        features = np.column_stack(
+            [
+                df["response_time_ms"].values.astype("float64"),
+                df["z_score"].values.astype("float64"),
+                (df["status_code"].values >= 500).astype("float64"),
+                df["status_code"].isin([401, 403]).values.astype("float64"),
+                df["level"].map(_LEVEL_WEIGHT).fillna(1).values.astype("float64"),
+                self._rolling_error_rate(df),
+                np.log1p(df["message"].astype(str).str.len().values).astype("float64"),
+            ]
+        )
+
+        if n < 10:
+            df["iforest_pred"] = np.int64(1)
+            df["anomaly_score"] = 0.0
+            return df
+
+        contamination = min(self.contamination, 0.5)
+        contamination = max(contamination, 1.0 / n) if n > 0 else 0.05
+
+        iso = IsolationForest(
+            n_estimators=200,
+            contamination=contamination,
+            random_state=42,
+            n_jobs=-1,
+        )
+        iso.fit(features)
+
+        preds = iso.predict(features).astype("int64")
+        raw_scores = iso.decision_function(features)
+
+        inverted = -raw_scores
+        smin = inverted.min()
+        smax = inverted.max()
+        if smax - smin > 1e-9:
+            normed = (inverted - smin) / (smax - smin) * 100.0
+        else:
+            normed = np.zeros_like(inverted)
+
+        df["iforest_pred"] = preds
+        df["anomaly_score"] = np.round(normed, 2)
+        return df
+
+    # ------------------------------------------------------------------
+    # Rolling error rate feature
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _rolling_error_rate(df: pd.DataFrame) -> np.ndarray:
+        is_err = (df["status_code"].values >= 400).astype("float64")
+        series = pd.Series(is_err)
+        rolling = series.rolling(window=10, min_periods=1).mean().values
+        return rolling.astype("float64")
+
+    # ------------------------------------------------------------------
+    # Classification — composite anomaly flag and reason
+    # ------------------------------------------------------------------
+
+    def _classify(self, df: pd.DataFrame) -> pd.DataFrame:
+        is_5xx = df["status_code"] >= 500
+        is_auth = df["status_code"].isin([401, 403])
+        z_high = df["z_score"] >= self.z_threshold
+        iforest_anom = df["iforest_pred"] == -1
+
+        df["is_anomaly"] = z_high | iforest_anom | (is_5xx & (df["response_time_ms"] > 500))
+
+        reasons = np.full(len(df), "Normal", dtype=object)
+
+        # Priority order (lowest priority first → overwritten by higher)
+        mask_if = iforest_anom & ~z_high & ~is_5xx & ~is_auth
+        reasons[mask_if.values] = "Multivariate Anomaly (Isolation Forest)"
+
+        mask_z = z_high & ~is_5xx & ~is_auth
+        reasons[mask_z.values] = "High Latency Spike (Z-Score)"
+
+        mask_auth = is_auth & (iforest_anom | z_high | True)
+        reasons[mask_auth.values & df["is_anomaly"].values] = "Auth / Brute-Force Pattern (401/403)"
+
+        mask_5xx_only = is_5xx & ~z_high
+        reasons[mask_5xx_only.values & df["is_anomaly"].values] = "Server Error (HTTP 5xx)"
+
+        mask_5xx_lat = is_5xx & z_high
+        reasons[mask_5xx_lat.values] = "HTTP 5xx + Latency Spike"
+
+        df["anomaly_reason"] = reasons  # reasons is already object dtype (np.full)
+        df.loc[~df["is_anomaly"], "anomaly_reason"] = "Normal"
+        # Ensure object dtype even on Pandas 3.x which prefers StringDtype
+        df["anomaly_reason"] = df["anomaly_reason"].astype(object)
+
+        return df
+
+    # ------------------------------------------------------------------
+    # Summary metrics for UI KPI cards
+    # ------------------------------------------------------------------
+
+    def get_summary_metrics(self, df: pd.DataFrame) -> dict:
+        """Return a dict of aggregated SRE KPIs from an enriched DataFrame.
+
+        Keys
+        ----
+        total_records : int
+        anomaly_count : int
+        anomaly_rate_pct : float  (0-100)
+        avg_latency_ms : float
+        p95_latency_ms : float
+        error_rate_pct : float    (status_code >= 400)
+        top_anomaly_services : list[str]
+        anomaly_reason_counts : dict[str, int]
+        """
+        if df.empty:
+            return {
+                "total_records": 0,
+                "anomaly_count": 0,
+                "anomaly_rate_pct": 0.0,
+                "avg_latency_ms": 0.0,
+                "p95_latency_ms": 0.0,
+                "error_rate_pct": 0.0,
+                "top_anomaly_services": [],
+                "anomaly_reason_counts": {},
+            }
+
+        total = len(df)
+        has_anomaly = "is_anomaly" in df.columns
+
+        if has_anomaly:
+            anomaly_count = int(df["is_anomaly"].sum())
+            top_services = (
+                df[df["is_anomaly"]]
+                .groupby("service")
+                .size()
+                .sort_values(ascending=False)
+                .head(5)
+                .index.tolist()
+            )
+            reason_counts = (
+                df[df["is_anomaly"]]["anomaly_reason"]
+                .value_counts()
+                .to_dict()
+            )
+        else:
+            anomaly_count = 0
+            top_services = []
+            reason_counts = {}
+
+        rt = df["response_time_ms"]
+        error_count = int((df["status_code"] >= 400).sum())
+
+        return {
+            "total_records": total,
+            "anomaly_count": anomaly_count,
+            "anomaly_rate_pct": round(anomaly_count / total * 100, 2) if total else 0.0,
+            "avg_latency_ms": round(float(rt.mean()), 2) if not rt.empty else 0.0,
+            "p95_latency_ms": round(float(rt.quantile(0.95)), 2) if not rt.empty else 0.0,
+            "error_rate_pct": round(error_count / total * 100, 2) if total else 0.0,
+            "top_anomaly_services": top_services,
+            "anomaly_reason_counts": {str(k): int(v) for k, v in reason_counts.items()},
+        }
+
+
+# -----------------------------------------------------------------------
+# Module-level convenience function
+# -----------------------------------------------------------------------
+
+
+def detect_anomalies(
+    df: pd.DataFrame,
+    z_threshold: float = 3.0,
+    contamination: float = 0.05,
+) -> pd.DataFrame:
+    """Detect anomalies in a LogSentry DataFrame.
+
+    Returns a copy enriched with ``z_score``, ``iforest_pred``,
+    ``anomaly_score``, ``is_anomaly``, and ``anomaly_reason``.
+    """
+    det = AnomalyDetector(z_threshold=z_threshold, contamination=contamination)
+    return det.detect(df)

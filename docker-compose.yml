@@ -1,0 +1,11 @@
+version: "3.9"
+
+services:
+  logsentry:
+    build: .
+    container_name: logsentry
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
+    environment:
+      - STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
