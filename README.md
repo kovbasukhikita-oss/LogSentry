@@ -5,6 +5,7 @@
 **Autonomous Air-Gapped Log Analytics & ML Anomaly Detection System**
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://python.org)
+[![CI Tests](https://github.com/kovbasukhikita-oss/LogSentry/actions/workflows/ci.yml/badge.svg)](https://github.com/kovbasukhikita-oss/LogSentry/actions/workflows/ci.yml)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.32+-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io)
 [![Scikit-learn](https://img.shields.io/badge/Scikit--learn-1.4+-F7931E?logo=scikit-learn&logoColor=white)](https://scikit-learn.org)
 [![DuckDB](https://img.shields.io/badge/DuckDB-0.10+-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org)
@@ -22,6 +23,7 @@
 - [Problem Statement](#-problem-statement)
 - [System Architecture](#-system-architecture)
 - [Key Engineering Features](#-key-engineering-features)
+- [ML Benchmark (Baseline vs Hybrid)](#-ml-benchmark-baseline-vs-hybrid)
 - [Interface Preview](#-interface-preview)
 - [Quickstart](#-quickstart)
 - [Project Structure](#-project-structure)
@@ -52,7 +54,7 @@ flowchart LR
     A["📁 Raw Logs\n(.log / .json / .csv\n/ Syslog / Nginx)"] --> B["🔍 Format Sniffer\n& Regex Cascade\n(core/parser.py)"]
     B --> C["📐 Unified Schema\n6 Canonical Columns\n(Schema Lock)"]
     C --> D["📊 Level 1:\nRobust Z-Score\n(Median / MAD)"]
-    D --> E["🤖 Level 2:\nIsolation Forest\n(7 Features)"]
+    D --> E["🤖 Level 2:\nIsolation Forest\n(11 Features)"]
     E --> F["🏷️ Anomaly\nClassifier\n(6 Threat Classes)"]
     F --> G["🗄️ DuckDB\nIn-Memory SQL"]
     F --> H["🚨 SRE Runbooks\n& Auto-RCA"]
@@ -82,17 +84,21 @@ flowchart LR
 
 ### 2. Two-Stage Anomaly Detection (`core/detector.py`)
 - **Level 1 — Grouped Robust Z-Score**: Per-service statistical deviation using Median Absolute Deviation (MAD), with classical mean/std fallback for zero-MAD edge cases. One-sided detection captures only latency spikes (upward deviations).
-- **Level 2 — Multivariate Isolation Forest**: 200-tree ensemble trained on 7 engineered features:
+- **Level 2 — Multivariate Isolation Forest**: 200-tree ensemble (`max_samples=min(64, n)`) trained on 11 engineered features (including explicit `401`/`403` flags and sliding-window auth-burst density):
 
   | # | Feature | Purpose |
   |---|---------|---------|
   | 1 | `response_time_ms` | Raw latency signal |
   | 2 | `z_score` | Statistical deviation from service baseline |
   | 3 | `is_5xx` | Binary server error flag |
-  | 4 | `is_auth_err` | Binary authentication failure flag (401/403) |
-  | 5 | `level_weight` | Ordinal severity (DEBUG=0 → CRITICAL=4) |
-  | 6 | `rolling_error_rate` | Sliding window (w=10) error density |
-  | 7 | `log1p(msg_length)` | Log-transformed message length for stacktrace detection |
+  | 4 | `is_auth_err` | Combined authentication failure flag (`401` / `403`) |
+  | 5 | `is_401` | Explicit HTTP `401 Unauthorized` flag |
+  | 6 | `is_403` | Explicit HTTP `403 Forbidden` flag |
+  | 7 | `rolling_auth_count` | Sliding window (`w=10`) count of `401`/`403` failures |
+  | 8 | `rolling_auth_rate` | Sliding window (`w=10`) density of `401`/`403` failures |
+  | 9 | `level_weight` | Ordinal severity (`DEBUG=0` → `CRITICAL=4`) |
+  | 10 | `rolling_error_rate` | Sliding window (`w=10`) overall `4xx`/`5xx` density |
+  | 11 | `log1p(msg_length)` | Log-transformed message length for stacktrace detection |
 
 - **Composite classifier** produces 6 distinct anomaly categories with normalized `anomaly_score` (0–100)
 
@@ -108,7 +114,24 @@ flowchart LR
 ### 5. Synthetic Attack Traffic Generator (`generator/log_generator.py`)
 - 5 microservice profiles with realistic latency distributions
 - 4 controllable scenarios: `normal`, `brute_force_401`, `db_pool_leak_500`, `mixed_storm`
-- Reproducible output with optional seed parameter
+- Isolated ground-truth `is_attack` metadata (zero data leakage) for blind Precision/Recall/F1 benchmarking (`core/evaluator.py`)
+
+---
+
+## 📊 ML Benchmark (Baseline vs Hybrid)
+
+Blind evaluation executed via `core/evaluator.py` (`num_records=1000`, `seed=42`, `z_threshold=3.0`, `contamination=0.15`, `attack_ratio=0.15` — ground-truth `is_attack` labels strictly withheld from parser and detector):
+
+| Scenario | Method | Precision | Recall | F1-Score | F1 Gain |
+|----------|--------|----------:|-------:|---------:|--------:|
+| **Brute-Force (401/403)** | Baseline MAD Z-Score | 0.0000 | 0.0000 | 0.0000 | — |
+| **Brute-Force (401/403)** | **Hybrid LogSentry** | **0.7463** | **1.0000** | **0.8547** | **+0.8547** |
+| **DB Pool Leak (5xx)** | Baseline MAD Z-Score | 0.9494 | 1.0000 | 0.9740 | — |
+| **DB Pool Leak (5xx)** | **Hybrid LogSentry** | **0.8929** | **1.0000** | **0.9434** | -0.0306 |
+| **Mixed Storm (401 + 5xx)** | Baseline MAD Z-Score | 0.8824 | 0.5000 | 0.6383 | — |
+| **Mixed Storm (401 + 5xx)** | **Hybrid LogSentry** | **0.9367** | **0.9867** | **0.9610** | **+0.3227** |
+
+> **Engineering Takeaway:** Pure latency Z-Score fails completely (`F1 = 0.0000`) on low-latency `401/403` brute-force attacks and misses half of a combined `mixed_storm` (`Recall = 0.5000`). Combining per-service MAD Z-Score with the auth-burst-aware `IsolationForest` (`max_samples=64`) achieves **F1 > 0.85** across all three attack scenarios (`0.8547` on Brute-Force, `0.9434` on DB Pool Leak, and `0.9610` on Mixed Storm).
 
 ---
 
@@ -128,7 +151,7 @@ flowchart LR
 
 ```bash
 # Clone the repository
-git clone https://github.com/YOUR_USERNAME/LogSentry.git
+git clone https://github.com/kovbasukhikita-oss/LogSentry.git
 cd LogSentry
 
 # Create virtual environment and install dependencies
@@ -172,11 +195,20 @@ LogSentry/
 │   ├── __init__.py
 │   ├── parser.py               # Universal log parser & format sniffer
 │   ├── detector.py             # Hybrid ML anomaly detection (Z-Score + Isolation Forest)
+│   ├── evaluator.py            # Blind Precision / Recall / F1 evaluator
 │   └── database.py             # DuckDB in-memory analytics & preset SQL queries
 │
 ├── generator/                  # Testing utilities
 │   ├── __init__.py
 │   └── log_generator.py        # Synthetic microservice log generator (4 scenarios)
+│
+├── tests/                      # Automated unit test suite (pytest)
+│   ├── conftest.py
+│   ├── test_parser.py
+│   ├── test_detector.py
+│   └── test_database.py
+│
+├── .github/workflows/ci.yml    # GitHub Actions CI pipeline
 │
 └── docs/                       # Documentation assets
     ├── dashboard.png            # Dashboard screenshot

@@ -3,9 +3,9 @@
 Two-level pipeline:
 1.  **Grouped Hybrid Z-Score** — robust (median / MAD) per-service
     deviation of ``response_time_ms``, with classical fallback.
-2.  **Multivariate Isolation Forest** — 7-feature matrix capturing
-    latency spikes, error bursts, brute-force patterns, and message
-    length anomalies.
+2.  **Multivariate Isolation Forest** — 11-feature matrix capturing
+    latency spikes, error bursts, explicit 401/403 auth-burst counts
+    and rates, and message length anomalies.
 
 Output columns appended to the DataFrame:
     ``z_score``, ``iforest_pred``, ``anomaly_score``, ``is_anomaly``,
@@ -158,14 +158,19 @@ class AnomalyDetector:
 
     def _isolation_forest(self, df: pd.DataFrame) -> pd.DataFrame:
         n = len(df)
+        rolling_auth_count, rolling_auth_rate = self._rolling_auth_stats(df)
 
-        # Build feature matrix
+        # Build feature matrix (includes explicit 401/403 status flags and burst density)
         features = np.column_stack(
             [
                 df["response_time_ms"].values.astype("float64"),
                 df["z_score"].values.astype("float64"),
                 (df["status_code"].values >= 500).astype("float64"),
                 df["status_code"].isin([401, 403]).values.astype("float64"),
+                (df["status_code"].values == 401).astype("float64"),
+                (df["status_code"].values == 403).astype("float64"),
+                rolling_auth_count,
+                rolling_auth_rate,
                 df["level"].map(_LEVEL_WEIGHT).fillna(1).values.astype("float64"),
                 self._rolling_error_rate(df),
                 np.log1p(df["message"].astype(str).str.len().values).astype("float64"),
@@ -182,6 +187,7 @@ class AnomalyDetector:
 
         iso = IsolationForest(
             n_estimators=200,
+            max_samples=min(64, n),
             contamination=contamination,
             random_state=42,
             n_jobs=-1,
@@ -204,7 +210,7 @@ class AnomalyDetector:
         return df
 
     # ------------------------------------------------------------------
-    # Rolling error rate feature
+    # Rolling error & auth burst features
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -213,6 +219,14 @@ class AnomalyDetector:
         series = pd.Series(is_err)
         rolling = series.rolling(window=10, min_periods=1).mean().values
         return rolling.astype("float64")
+
+    @staticmethod
+    def _rolling_auth_stats(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        is_auth = df["status_code"].isin([401, 403]).astype("float64")
+        series = pd.Series(is_auth.to_numpy(dtype="float64"))
+        auth_count = series.rolling(window=10, min_periods=1).sum().to_numpy(dtype="float64")
+        auth_rate = series.rolling(window=10, min_periods=1).mean().to_numpy(dtype="float64")
+        return auth_count, auth_rate
 
     # ------------------------------------------------------------------
     # Classification — composite anomaly flag and reason
@@ -223,8 +237,15 @@ class AnomalyDetector:
         is_auth = df["status_code"].isin([401, 403])
         z_high = df["z_score"] >= self.z_threshold
         iforest_anom = df["iforest_pred"] == -1
+        rolling_auth_count, _ = self._rolling_auth_stats(df)
+        auth_burst = is_auth & (rolling_auth_count >= 3)
 
-        df["is_anomaly"] = z_high | iforest_anom | (is_5xx & (df["response_time_ms"] > 500))
+        df["is_anomaly"] = (
+            z_high
+            | iforest_anom
+            | (is_5xx & (df["response_time_ms"] > 500))
+            | auth_burst
+        )
 
         reasons = np.full(len(df), "Normal", dtype=object)
 
@@ -336,3 +357,29 @@ def detect_anomalies(
     """
     det = AnomalyDetector(z_threshold=z_threshold, contamination=contamination)
     return det.detect(df)
+
+
+def evaluate_detector(
+    df: pd.DataFrame | None = None,
+    y_true: Any = None,
+    *,
+    scenario: str = "mixed_storm",
+    num_records: int = 1000,
+    seed: int | None = 42,
+    z_threshold: float = 3.0,
+    contamination: float = 0.15,
+    attack_ratio: float = 0.15,
+) -> dict[str, Any]:
+    """Convenience wrapper delegating to :func:`core.evaluator.evaluate_detector`."""
+    from core.evaluator import evaluate_detector as _evaluate_detector
+
+    return _evaluate_detector(
+        df=df,
+        y_true=y_true,
+        scenario=scenario,
+        num_records=num_records,
+        seed=seed,
+        z_threshold=z_threshold,
+        contamination=contamination,
+        attack_ratio=attack_ratio,
+    )

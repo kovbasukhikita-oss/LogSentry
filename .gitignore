@@ -59,6 +59,10 @@ tmp/
 htmlcov/
 .coverage
 
+# --- Local agent skills & temporary scripts ---
+.agent/
+PUSH.bat
+
 # --- Byte-compiled ---
 *.egg-info/
 dist/

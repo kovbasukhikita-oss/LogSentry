@@ -109,12 +109,15 @@ class LogGenerator:
         num_records: int = 1000,
         scenario: str = "normal",
         seed: Optional[int] = None,
+        attack_ratio: Optional[float] = None,
     ) -> None:
         self.num_records = max(num_records, 1)
         self.scenario = scenario.lower().strip()
+        self.attack_ratio = attack_ratio
         self.rng = np.random.default_rng(seed)
         if seed is not None:
             random.seed(seed)
+        self.ground_truth: list[bool] = []
 
     # ------------------------------------------------------------------
     # Public
@@ -133,8 +136,15 @@ class LogGenerator:
         else:
             df = self._generate_normal()
 
-        df = self._finalize(df)
+        df, labels = self._finalize_with_labels(df)
+        self.ground_truth = labels
+        df.attrs["is_attack"] = list(labels)
         return df
+
+    def generate_with_labels(self) -> tuple[pd.DataFrame, list[bool]]:
+        """Return ``(df, ground_truth_is_attack)`` with zero label leakage in ``df``."""
+        df = self.generate()
+        return df, list(self.ground_truth)
 
     # ------------------------------------------------------------------
     # Normal traffic
@@ -172,6 +182,7 @@ class LogGenerator:
                     "status_code": status_code,
                     "response_time_ms": round(latency, 2),
                     "message": message,
+                    "_is_attack": False,
                 }
             )
         return pd.DataFrame(rows)
@@ -181,8 +192,9 @@ class LogGenerator:
     # ------------------------------------------------------------------
 
     def _generate_mixed(self, inject_brute: bool, inject_db: bool) -> pd.DataFrame:
-        normal_count = int(self.num_records * 0.60)
-        anomaly_budget = self.num_records - normal_count
+        ratio = 0.40 if self.attack_ratio is None else float(np.clip(self.attack_ratio, 0.01, 0.90))
+        anomaly_budget = max(1, int(round(self.num_records * ratio)))
+        normal_count = self.num_records - anomaly_budget
 
         # Generate the normal baseline first
         saved_num = self.num_records
@@ -221,6 +233,7 @@ class LogGenerator:
                     "status_code": status_code,
                     "response_time_ms": round(latency, 2),
                     "message": message,
+                    "_is_attack": True,
                 }
             )
 
@@ -242,6 +255,7 @@ class LogGenerator:
                     "status_code": status_code,
                     "response_time_ms": round(latency, 2),
                     "message": stacktrace,
+                    "_is_attack": True,
                 }
             )
 
@@ -253,16 +267,23 @@ class LogGenerator:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _finalize(df: pd.DataFrame) -> pd.DataFrame:
+    def _finalize_with_labels(df: pd.DataFrame) -> tuple[pd.DataFrame, list[bool]]:
         df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
         df = df.sort_values("timestamp").reset_index(drop=True)
+        labels = [bool(x) for x in df.pop("_is_attack").tolist()] if "_is_attack" in df.columns else [False] * len(df)
         df["service"] = df["service"].astype(str)
         df["level"] = df["level"].astype(str).str.upper()
         df["status_code"] = df["status_code"].astype("int64")
         df["response_time_ms"] = df["response_time_ms"].astype("float64").fillna(0.0)
         df["response_time_ms"] = df["response_time_ms"].replace([np.inf, -np.inf], 0.0)
         df["message"] = df["message"].astype(str)
-        return df
+        canonical_cols = ["timestamp", "service", "level", "status_code", "response_time_ms", "message"]
+        return df[canonical_cols], labels
+
+    @staticmethod
+    def _finalize(df: pd.DataFrame) -> pd.DataFrame:
+        cleaned, _ = LogGenerator._finalize_with_labels(df)
+        return cleaned
 
 
 # -----------------------------------------------------------------------
@@ -274,6 +295,7 @@ def generate_logs(
     num_records: int = 1000,
     scenario: str = "normal",
     seed: Optional[int] = None,
+    attack_ratio: Optional[float] = None,
 ) -> pd.DataFrame:
     """Generate a synthetic log DataFrame.
 
@@ -286,11 +308,38 @@ def generate_logs(
         ``"db_pool_leak_500"``, ``"mixed_storm"``.
     seed : int | None
         Reproducibility seed for NumPy and stdlib random.
+    attack_ratio : float | None
+        Fraction of injected attack events for mixed scenarios (default ``0.40``).
 
     Returns
     -------
     pd.DataFrame
         DataFrame conforming to the LogSentry schema contract.
     """
-    gen = LogGenerator(num_records=num_records, scenario=scenario, seed=seed)
+    gen = LogGenerator(
+        num_records=num_records,
+        scenario=scenario,
+        seed=seed,
+        attack_ratio=attack_ratio,
+    )
     return gen.generate()
+
+
+def generate_logs_with_ground_truth(
+    num_records: int = 1000,
+    scenario: str = "normal",
+    seed: Optional[int] = None,
+    attack_ratio: Optional[float] = None,
+) -> tuple[pd.DataFrame, list[bool]]:
+    """Generate synthetic logs together with an isolated ``is_attack`` ground-truth list.
+
+    The returned DataFrame strictly contains only the 6 canonical columns so
+    no ground-truth information can leak into ``parser`` or ``detector``.
+    """
+    gen = LogGenerator(
+        num_records=num_records,
+        scenario=scenario,
+        seed=seed,
+        attack_ratio=attack_ratio,
+    )
+    return gen.generate_with_labels()

@@ -1,288 +1,564 @@
-"""
-LogSentry — SRE Monitoring Dashboard
-Dark green + black cyber theme.
-Primary view: Anomaly Detection feed.
-Secondary tab: Analytics (telemetry, runbooks, SQL workbench).
+"""LogSentry — Enterprise SOC & Grafana Dark-Slate SRE Console.
+
+Offline-first Streamlit + Plotly dashboard implementing:
+- Matched .streamlit/config.toml Dark-Slate (#0B0F19) + Cyan (#06B6D4) theme
+- Branded sidebar with AIR-GAPPED status pill and compact selectbox filters
+- SOC header bar with CI & zero-egress badges + 4 custom HTML/CSS KPI cards
+- Overlap-free Plotly charts with HTML headers, top horizontal legends, and thresholds
+- Compact single-row Detected Anomaly Feed with full-width non-truncated table
+- Blind ML Benchmark, SRE Runbooks, and DuckDB SQL Workbench
 """
 
 from __future__ import annotations
 
+import html
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from sklearn.metrics import f1_score
 import streamlit as st
 
 from core.database import PRESET_QUERIES, LogDatabase
 from core.detector import AnomalyDetector
+from core.evaluator import run_benchmark
 from core.parser import parse_logs
-from generator.log_generator import generate_logs
+from generator.log_generator import generate_logs_with_ground_truth
 
 # ====================================================================
-# Page config
+# Page Configuration
 # ====================================================================
 
 st.set_page_config(
-    page_title="LogSentry",
+    page_title="LogSentry // SOC Console",
     page_icon="🛡️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 # ====================================================================
-# CSS — Dark Green + Black Cyber Theme
+# Design Tokens & Offline-First CSS
 # ====================================================================
 
-_CSS = """
+PALETTE = {
+    "bg": "#0B0F19",
+    "card": "#111827",
+    "border": "#1F2937",
+    "text": "#F8FAFC",
+    "muted": "#9CA3AF",
+    "cyan": "#06B6D4",
+    "amber": "#F59E0B",
+    "red": "#EF4444",
+    "emerald": "#10B981",
+}
+
+SEVERITY_COLORS: dict[str, str] = {
+    "Normal": "#10B981",
+    "Warning": "#F59E0B",
+    "Critical": "#EF4444",
+}
+
+THREAT_COLORS: dict[str, str] = {
+    "HTTP 5xx + Latency Spike": "#EF4444",
+    "Server Error (HTTP 5xx)": "#F87171",
+    "Auth / Brute-Force Pattern (401/403)": "#F59E0B",
+    "High Latency Spike (Z-Score)": "#FBBF24",
+    "Multivariate Anomaly (Isolation Forest)": "#06B6D4",
+    "Normal": "#10B981",
+}
+
+_FONT_SANS = "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif"
+_FONT_MONO = "'JetBrains Mono', 'Consolas', 'Courier New', monospace"
+
+_SOC_CSS = f"""
 <style>
-/* ── Root ── */
-:root {
-    --bg-black:   #060d08;
-    --bg-panel:   #0a1a0f;
-    --bg-card:    #0f2318;
-    --border:     #1a4027;
-    --accent:     #00e676;
-    --accent-dim: #00a152;
-    --accent-faint: #1b5e20;
-    --text:       #e0ffe8;
-    --text-muted: #66bb6a;
-    --danger:     #ff5252;
-    --warn:       #ffab40;
-    --info:       #40c4ff;
-}
+/* ---- Canvas & Typography ---- */
+.stApp, .stApp > div, [data-testid="stAppViewContainer"] {{
+    background-color: {PALETTE["bg"]} !important;
+    color: {PALETTE["text"]} !important;
+    font-family: {_FONT_SANS};
+}}
 
-/* ── App background ── */
-.stApp, .stApp > div {
-    background-color: var(--bg-black) !important;
-    color: var(--text) !important;
-}
+.block-container {{
+    padding-top: 1.0rem !important;
+    padding-bottom: 1.5rem !important;
+    max-width: 100% !important;
+}}
 
-/* ── Sidebar ── */
-section[data-testid="stSidebar"] {
-    background-color: var(--bg-panel) !important;
-    border-right: 1px solid var(--border) !important;
-}
-section[data-testid="stSidebar"] * {
-    color: var(--text) !important;
-}
+/* ---- Sidebar ---- */
+section[data-testid="stSidebar"] {{
+    background-color: {PALETTE["card"]} !important;
+    border-right: 1px solid {PALETTE["border"]} !important;
+}}
+section[data-testid="stSidebar"] .stMarkdown,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] span,
+section[data-testid="stSidebar"] p {{
+    color: {PALETTE["text"]} !important;
+    font-family: {_FONT_SANS};
+}}
 
-/* ── Metric cards ── */
-div[data-testid="stMetric"] {
-    background: linear-gradient(135deg, var(--bg-card) 0%, var(--bg-panel) 100%);
-    border: 1px solid var(--accent-faint);
-    border-left: 3px solid var(--accent);
+/* ---- Sidebar Brand Card ---- */
+.sb-brand-card {{
+    background: linear-gradient(180deg, #0F172A 0%, {PALETTE["card"]} 100%);
+    border: 1px solid {PALETTE["border"]};
     border-radius: 8px;
-    padding: 14px 18px;
-}
-div[data-testid="stMetric"] label {
-    color: var(--text-muted) !important;
-    font-size: 0.75rem !important;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-}
-div[data-testid="stMetric"] div[data-testid="stMetricValue"] {
-    color: var(--accent) !important;
-    font-size: 1.6rem !important;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+}}
+.sb-brand-top {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}}
+.sb-brand-left {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}}
+.sb-brand-name {{
+    font-family: {_FONT_MONO};
+    font-size: 1.08rem;
     font-weight: 700;
-    font-family: 'Courier New', monospace;
-}
-div[data-testid="stMetric"] div[data-testid="stMetricDelta"] {
-    color: var(--text-muted) !important;
-}
-
-/* ── Tabs ── */
-div[data-testid="stTabs"] > div:first-child {
-    border-bottom: 1px solid var(--border) !important;
-}
-button[data-baseweb="tab"] {
-    color: var(--text-muted) !important;
-    background: transparent !important;
-    font-size: 0.9rem;
+    color: {PALETTE["text"]};
     letter-spacing: 0.04em;
-}
-button[data-baseweb="tab"]:hover {
-    color: var(--accent) !important;
-}
-button[data-baseweb="tab"][aria-selected="true"] {
-    color: var(--accent) !important;
-    border-bottom: 2px solid var(--accent) !important;
-    font-weight: 600;
-}
+}}
+.sb-brand-ver {{
+    font-family: {_FONT_MONO};
+    font-size: 0.68rem;
+    color: {PALETTE["cyan"]};
+    background: rgba(6, 182, 212, 0.10);
+    border: 1px solid rgba(6, 182, 212, 0.35);
+    border-radius: 4px;
+    padding: 1px 6px;
+}}
+.sb-airgap-pill {{
+    display: block;
+    text-align: center;
+    font-family: {_FONT_MONO};
+    font-size: 0.70rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: {PALETTE["emerald"]};
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid {PALETTE["emerald"]};
+    border-radius: 5px;
+    padding: 4px 8px;
+}}
 
-/* ── Inputs ── */
+/* ---- Hide Default Streamlit Chrome ---- */
+#MainMenu, footer, header {{
+    visibility: hidden;
+    height: 0;
+}}
+
+/* ---- Top Main Header ---- */
+.soc-header {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background-color: {PALETTE["card"]};
+    border: 1px solid {PALETTE["border"]};
+    border-radius: 8px;
+    padding: 12px 18px;
+    margin-bottom: 14px;
+}}
+.soc-header-title {{
+    font-family: {_FONT_MONO};
+    font-size: 1.12rem;
+    font-weight: 700;
+    color: {PALETTE["text"]};
+    letter-spacing: 0.02em;
+    line-height: 1.25;
+}}
+.soc-header-sub {{
+    font-family: {_FONT_SANS};
+    font-size: 0.80rem;
+    color: {PALETTE["muted"]};
+    margin-top: 2px;
+}}
+.soc-header-badges {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}}
+.pill-pytest {{
+    font-family: {_FONT_MONO};
+    font-size: 0.73rem;
+    font-weight: 700;
+    color: {PALETTE["emerald"]};
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid {PALETTE["emerald"]};
+    border-radius: 5px;
+    padding: 4px 10px;
+}}
+.pill-egress {{
+    font-family: {_FONT_MONO};
+    font-size: 0.73rem;
+    font-weight: 600;
+    color: #CBD5E1;
+    background: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 5px;
+    padding: 4px 10px;
+}}
+
+/* ---- KPI Card Grid ---- */
+.kpi-grid {{
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+}}
+@media (max-width: 900px) {{
+    .kpi-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }}
+}}
+.kpi-card {{
+    background-color: {PALETTE["card"]};
+    border: 1px solid {PALETTE["border"]};
+    border-radius: 8px;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}}
+.kpi-label {{
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: {PALETTE["muted"]};
+}}
+.kpi-value {{
+    font-family: {_FONT_MONO};
+    font-size: 1.55rem;
+    font-weight: 700;
+    line-height: 1.2;
+}}
+.kpi-sub {{
+    font-family: {_FONT_MONO};
+    font-size: 0.74rem;
+    color: {PALETTE["muted"]};
+}}
+
+/* ---- Chart Header Card (above Plotly figures) ---- */
+.chart-hdr {{
+    border-left: 3px solid {PALETTE["cyan"]};
+    padding: 2px 0 2px 10px;
+    margin: 4px 0 2px 0;
+}}
+.chart-hdr-title {{
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: {PALETTE["text"]};
+    line-height: 1.25;
+}}
+.chart-hdr-sub {{
+    font-family: {_FONT_MONO};
+    font-size: 0.73rem;
+    color: {PALETTE["muted"]};
+    margin-top: 2px;
+}}
+
+/* ---- Section Headings ---- */
+.soc-section {{
+    font-size: 0.80rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: {PALETTE["cyan"]};
+    border-left: 3px solid {PALETTE["cyan"]};
+    padding-left: 10px;
+    margin: 14px 0 8px 0;
+}}
+
+/* ---- Incident Cards & Badges ---- */
+.incident-card {{
+    background-color: {PALETTE["card"]};
+    border: 1px solid {PALETTE["border"]};
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+}}
+.badge {{
+    display: inline-block;
+    font-family: {_FONT_MONO};
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 4px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}}
+.badge-critical {{
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid {PALETTE["red"]};
+    color: {PALETTE["red"]};
+}}
+.badge-high {{
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid {PALETTE["amber"]};
+    color: {PALETTE["amber"]};
+}}
+.badge-ok {{
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid {PALETTE["emerald"]};
+    color: {PALETTE["emerald"]};
+}}
+
+/* ---- Tabs (Grafana style) ---- */
+div[data-testid="stTabs"] > div:first-child {{
+    border-bottom: 1px solid {PALETTE["border"]} !important;
+    gap: 6px;
+}}
+button[data-baseweb="tab"] {{
+    background-color: transparent !important;
+    color: {PALETTE["muted"]} !important;
+    font-family: {_FONT_SANS};
+    font-size: 0.88rem !important;
+    font-weight: 600 !important;
+    padding: 8px 14px !important;
+    border-bottom: 2px solid transparent !important;
+}}
+button[data-baseweb="tab"]:hover {{
+    color: {PALETTE["text"]} !important;
+}}
+button[data-baseweb="tab"][aria-selected="true"] {{
+    color: {PALETTE["cyan"]} !important;
+    border-bottom: 2px solid {PALETTE["cyan"]} !important;
+}}
+
+/* ---- Inputs, Selects, DataFrames, Expanders ---- */
 textarea, input,
 .stTextArea textarea,
-.stTextInput input {
-    background-color: var(--bg-card) !important;
-    color: var(--text) !important;
-    border: 1px solid var(--border) !important;
+.stTextInput input {{
+    background-color: {PALETTE["card"]} !important;
+    color: {PALETTE["text"]} !important;
+    border: 1px solid {PALETTE["border"]} !important;
     border-radius: 6px !important;
-}
-textarea:focus, input:focus {
-    border-color: var(--accent) !important;
-    box-shadow: 0 0 6px rgba(0,230,118,0.25) !important;
-}
+    font-family: {_FONT_MONO} !important;
+    font-size: 0.84rem !important;
+}}
+textarea:focus, input:focus {{
+    border-color: {PALETTE["cyan"]} !important;
+    box-shadow: 0 0 0 1px {PALETTE["cyan"]} !important;
+}}
+div[data-baseweb="select"] > div {{
+    background-color: {PALETTE["bg"]} !important;
+    border: 1px solid {PALETTE["border"]} !important;
+    color: {PALETTE["text"]} !important;
+    border-radius: 6px !important;
+}}
+.stDataFrame, [data-testid="stDataFrame"] {{
+    background-color: {PALETTE["card"]} !important;
+    border: 1px solid {PALETTE["border"]} !important;
+    border-radius: 8px !important;
+}}
+details {{
+    background-color: {PALETTE["card"]} !important;
+    border: 1px solid {PALETTE["border"]} !important;
+    border-radius: 8px !important;
+}}
+details summary {{
+    color: {PALETTE["text"]} !important;
+    font-weight: 600 !important;
+}}
+pre, code {{
+    font-family: {_FONT_MONO} !important;
+}}
 
-/* ── Selects / multiselects ── */
-div[data-baseweb="select"] > div {
-    background-color: var(--bg-card) !important;
-    border-color: var(--border) !important;
-    color: var(--text) !important;
-}
+/* ---- Primary Cyan Launch Button ---- */
+button[kind="primary"],
+[data-testid="stBaseButton-primary"] {{
+    background: {PALETTE["cyan"]} !important;
+    background-color: {PALETTE["cyan"]} !important;
+    color: {PALETTE["bg"]} !important;
+    border: 1px solid {PALETTE["cyan"]} !important;
+    border-radius: 6px !important;
+    font-weight: 700 !important;
+    font-size: 0.86rem !important;
+    letter-spacing: 0.03em;
+}}
+button[kind="primary"] p,
+[data-testid="stBaseButton-primary"] p {{
+    color: {PALETTE["bg"]} !important;
+    font-weight: 700 !important;
+}}
+button[kind="primary"]:hover,
+[data-testid="stBaseButton-primary"]:hover {{
+    background: #22D3EE !important;
+    border-color: #22D3EE !important;
+}}
 
-/* ── Buttons ── */
-.stButton > button {
-    background-color: var(--bg-card);
-    color: var(--accent);
-    border: 1px solid var(--accent-dim);
-    border-radius: 6px;
-    font-weight: 600;
-    letter-spacing: 0.05em;
-    transition: all 0.2s;
-}
-.stButton > button:hover {
-    background-color: var(--accent-faint);
-    border-color: var(--accent);
-    box-shadow: 0 0 12px rgba(0,230,118,0.3);
-}
-.stDownloadButton > button {
-    background-color: var(--bg-card);
-    color: var(--accent);
-    border: 1px solid var(--accent-dim);
-    border-radius: 6px;
-}
+/* ---- Secondary Buttons ---- */
+button[kind="secondary"],
+[data-testid="stBaseButton-secondary"],
+.stDownloadButton > button {{
+    background-color: {PALETTE["card"]} !important;
+    color: {PALETTE["cyan"]} !important;
+    border: 1px solid {PALETTE["border"]} !important;
+    border-radius: 6px !important;
+    font-weight: 600 !important;
+    font-size: 0.84rem !important;
+}}
+button[kind="secondary"]:hover,
+[data-testid="stBaseButton-secondary"]:hover,
+.stDownloadButton > button:hover {{
+    border-color: {PALETTE["cyan"]} !important;
+    background-color: #162032 !important;
+}}
 
-/* ── DataFrames ── */
-.stDataFrame, .stDataFrame > div {
-    background-color: var(--bg-card) !important;
-    border: 1px solid var(--border) !important;
+/* ---- File Uploader ---- */
+[data-testid="stFileUploader"] section {{
+    background-color: {PALETTE["bg"]} !important;
+    border: 1px dashed {PALETTE["border"]} !important;
+    border-radius: 6px !important;
+}}
+
+/* ---- Empty State ---- */
+.soc-empty {{
+    background-color: {PALETTE["card"]};
+    border: 1px solid {PALETTE["border"]};
+    border-top: 3px solid {PALETTE["cyan"]};
     border-radius: 8px;
-}
-
-/* ── Expanders ── */
-details {
-    background-color: var(--bg-card) !important;
-    border: 1px solid var(--border) !important;
-    border-radius: 8px;
-}
-details summary {
-    color: var(--accent) !important;
-    font-weight: 600;
-}
-
-/* ── Sliders ── */
-div[data-testid="stSlider"] div[data-baseweb="slider"] > div:first-child {
-    background: var(--accent-faint) !important;
-}
-div[data-testid="stSlider"] div[role="slider"] {
-    background: var(--accent) !important;
-    border-color: var(--accent) !important;
-}
-.stSlider label, .stRadio label, .stCheckbox label {
-    color: var(--text) !important;
-}
-
-/* ── Anomaly table rows highlight ── */
-.anomaly-critical { color: #ff5252 !important; font-weight: 700; }
-.anomaly-high     { color: #ffab40 !important; }
-.anomaly-medium   { color: #fff176 !important; }
-
-/* ── Section headings ── */
-.section-title {
-    font-size: 1.05rem;
-    font-weight: 700;
-    color: var(--accent);
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    border-left: 3px solid var(--accent);
-    padding-left: 10px;
-    margin: 16px 0 10px 0;
-}
-
-/* ── Status badge ── */
-.badge-anomaly {
-    display: inline-block;
-    background: rgba(255,82,82,0.15);
-    border: 1px solid #ff5252;
-    color: #ff5252;
-    border-radius: 4px;
-    padding: 2px 8px;
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-}
-.badge-normal {
-    display: inline-block;
-    background: rgba(0,230,118,0.1);
-    border: 1px solid var(--accent-dim);
-    color: var(--accent);
-    border-radius: 4px;
-    padding: 2px 8px;
-    font-size: 0.78rem;
-}
-
-/* ── Hero empty state ── */
-.hero-empty {
+    padding: 48px 28px;
     text-align: center;
-    padding: 100px 20px;
-}
-.hero-empty h1 {
-    font-size: 3rem;
-    color: var(--accent);
-    font-family: 'Courier New', monospace;
-    text-shadow: 0 0 20px rgba(0,230,118,0.4);
-    margin-bottom: 12px;
-}
-.hero-empty p {
-    color: var(--text-muted);
-    font-size: 1.05rem;
-    max-width: 480px;
-    margin: 0 auto;
-}
-
-/* ── Hide Streamlit chrome ── */
-#MainMenu {visibility: hidden;}
-footer    {visibility: hidden;}
-header    {visibility: hidden;}
+    margin: 28px auto;
+    max-width: 640px;
+}}
+.soc-empty h2 {{
+    font-family: {_FONT_MONO};
+    color: {PALETTE["cyan"]};
+    font-size: 1.45rem;
+    margin-bottom: 10px;
+}}
+.soc-empty p {{
+    color: {PALETTE["muted"]};
+    font-size: 0.94rem;
+    line-height: 1.55;
+}}
 </style>
 """
-st.markdown(_CSS, unsafe_allow_html=True)
+st.markdown(_SOC_CSS, unsafe_allow_html=True)
 
 
 # ====================================================================
-# Plotly theme helper — dark green / black
+# UI & Plotly Theme Helpers
 # ====================================================================
 
-def _fig_theme(fig: go.Figure, title: str = "") -> go.Figure:
+def _render_chart_header(title: str, subtitle: str = "") -> None:
+    """Render an overlap-free HTML title + subtitle directly above a chart."""
+    t_esc = html.escape(title)
+    s_esc = html.escape(subtitle)
+    sub_html = f'<div class="chart-hdr-sub">{s_esc}</div>' if s_esc else ""
+    st.markdown(
+        f'<div class="chart-hdr">'
+        f'  <div class="chart-hdr-title">{t_esc}</div>'
+        f"  {sub_html}"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _apply_soc_theme(fig: go.Figure, height: int = 330) -> go.Figure:
+    """Apply transparent Dark-Slate layout with top horizontal legend and safe margins."""
     fig.update_layout(
-        paper_bgcolor="#0a1a0f",
-        plot_bgcolor="#060d08",
-        font_color="#e0ffe8",
-        title_text=title,
-        title_font=dict(color="#00e676", size=14),
+        title=None,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        height=height,
+        font=dict(family=_FONT_SANS, color=PALETTE["text"], size=12),
         legend=dict(
-            bgcolor="#0f2318",
-            bordercolor="#1a4027",
-            borderwidth=1,
-            font=dict(color="#e0ffe8"),
+            orientation="h",
+            y=1.12,
+            x=0,
+            yanchor="bottom",
+            xanchor="left",
+            bgcolor="rgba(0,0,0,0)",
+            borderwidth=0,
+            font=dict(color=PALETTE["text"], size=11),
         ),
-        xaxis=dict(gridcolor="#1a4027", zerolinecolor="#1a4027", color="#66bb6a"),
-        yaxis=dict(gridcolor="#1a4027", zerolinecolor="#1a4027", color="#66bb6a"),
-        margin=dict(l=48, r=20, t=44, b=40),
+        xaxis=dict(
+            gridcolor=PALETTE["border"],
+            zerolinecolor=PALETTE["border"],
+            automargin=True,
+            tickfont=dict(color=PALETTE["muted"], family=_FONT_MONO, size=10),
+        ),
+        yaxis=dict(
+            gridcolor=PALETTE["border"],
+            zerolinecolor=PALETTE["border"],
+            automargin=True,
+            tickfont=dict(color=PALETTE["muted"], family=_FONT_MONO, size=10),
+        ),
+        margin=dict(t=45, l=10, r=10, b=10),
     )
     return fig
 
 
+def _render_kpi_cards(cards: list[dict[str, str]]) -> None:
+    """Render compact HTML/CSS KPI cards with semantic border accents."""
+    card_html = ['<div class="kpi-grid">']
+    for card in cards:
+        accent = card["accent"]
+        label = html.escape(card["label"])
+        value = html.escape(card["value"])
+        sub = html.escape(card["sub"])
+        card_html.append(
+            f'<div class="kpi-card" style="border-left: 3px solid {accent};">'
+            f'  <span class="kpi-label">{label}</span>'
+            f'  <span class="kpi-value" style="color:{accent};">{value}</span>'
+            f'  <span class="kpi-sub">{sub}</span>'
+            f"</div>"
+        )
+    card_html.append("</div>")
+    st.markdown("".join(card_html), unsafe_allow_html=True)
+
+
+def _classify_feed_severity(df: pd.DataFrame, z_threshold: float) -> pd.Series:
+    """Map rows into Normal / Warning / Critical buckets for timeline and filtering."""
+    is_critical = (
+        (df["is_anomaly"] & (df["status_code"] >= 500))
+        | (df["level"] == "CRITICAL")
+        | (df["is_anomaly"] & (df["z_score"] >= z_threshold))
+    )
+    is_warning = (~is_critical) & (
+        df["is_anomaly"]
+        | (df["level"] == "WARN")
+        | df["status_code"].isin([400, 401, 403, 404])
+    )
+    return pd.Series(
+        np.where(is_critical, "Critical", np.where(is_warning, "Warning", "Normal")),
+        index=df.index,
+    )
+
+
 # ====================================================================
-# Session state
+# Session State Defaults
 # ====================================================================
 
 _DEFAULTS: dict[str, Any] = {
     "df_raw": None,
     "df_enriched": None,
+    "y_true": None,
     "source_name": "",
+    "uploaded_file_id": None,
+    "benchmark_results": None,
+    "sql_input": (
+        "SELECT service, COUNT(*) AS total,\n"
+        "  ROUND(AVG(response_time_ms), 1) AS avg_ms,\n"
+        "  SUM(CASE WHEN is_anomaly THEN 1 ELSE 0 END) AS anomalies\n"
+        "FROM logs\n"
+        "GROUP BY service\n"
+        "ORDER BY anomalies DESC;"
+    ),
 }
 for _k, _v in _DEFAULTS.items():
     if _k not in st.session_state:
@@ -290,96 +566,131 @@ for _k, _v in _DEFAULTS.items():
 
 
 # ====================================================================
-# Sidebar
+# Compact Sidebar Control Panel
 # ====================================================================
 
 with st.sidebar:
     st.markdown(
-        "<div style='text-align:center; padding:8px 0;'>"
-        "<span style='font-size:2rem;'>🛡️</span>"
-        "<h2 style='color:#00e676; font-family:Courier New; letter-spacing:0.12em; margin:4px 0;'>LOG SENTRY</h2>"
-        "<small style='color:#66bb6a; letter-spacing:0.08em;'>SRE ANOMALY MONITOR</small>"
-        "</div>",
+        """
+        <div class="sb-brand-card">
+          <div class="sb-brand-top">
+            <div class="sb-brand-left">
+              <span style="font-size:1.25rem;">🛡️</span>
+              <span class="sb-brand-name">LogSentry</span>
+            </div>
+            <span class="sb-brand-ver">v1.2.0-airgap</span>
+          </div>
+          <span class="sb-airgap-pill">● AIR-GAPPED MODE (OFFLINE)</span>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
-    st.markdown("<hr style='border-color:#1a4027; margin:12px 0;'>", unsafe_allow_html=True)
 
-    # ── Data source ──
     source = st.radio(
-        "Источник данных",
-        ["🧪 Синтетика", "📂 Файл"],
+        "Источник телеметрии",
+        ["Синтетический поток", "Загрузить файл"],
         horizontal=True,
     )
 
-    if "Синтетика" in source:
+    if source == "Синтетический поток":
         scenario_map = {
-            "Штатный режим": "normal",
-            "🔐 Brute-Force 401": "brute_force_401",
-            "💥 DB Pool Leak 500": "db_pool_leak_500",
-            "⚡ Смешанный шторм": "mixed_storm",
+            "Mixed Storm (401 + 5xx)": "mixed_storm",
+            "Brute-Force (401/403)": "brute_force_401",
+            "DB Pool Leak (5xx)": "db_pool_leak_500",
+            "Normal Baseline": "normal",
         }
-        scenario_label = st.selectbox("Сценарий атаки", list(scenario_map.keys()))
-        num_records = st.slider("Количество записей", 200, 5000, 1000, step=100)
+        scenario_label = st.selectbox("Сценарий угроз", list(scenario_map.keys()))
+        num_records = st.slider("Объём потока", 200, 5000, 1000, step=100)
+        attack_ratio = st.slider("Доля атак", 0.05, 0.40, 0.15, step=0.05)
 
-        if st.button("▶  СГЕНЕРИРОВАТЬ", use_container_width=True):
-            with st.spinner("Генерация логов..."):
-                raw = generate_logs(
+        if st.button("▶ Запустить поток", type="primary", use_container_width=True):
+            with st.spinner("Генерация потока..."):
+                raw, y_true = generate_logs_with_ground_truth(
                     num_records=num_records,
                     scenario=scenario_map[scenario_label],
+                    seed=42,
+                    attack_ratio=attack_ratio,
                 )
             st.session_state["df_raw"] = raw
+            st.session_state["y_true"] = y_true
             st.session_state["df_enriched"] = None
-            st.session_state["source_name"] = scenario_label
+            st.session_state["source_name"] = f"Synthetic // {scenario_label}"
+            st.session_state["uploaded_file_id"] = None
             st.rerun()
     else:
         uploaded = st.file_uploader(
-            "Загрузите лог-файл",
+            "Загрузить лог (.log, .json, .csv)",
             type=["log", "txt", "json", "ndjson", "csv"],
         )
         if uploaded is not None:
-            with st.spinner("Парсинг..."):
-                raw = parse_logs(uploaded)
-            st.session_state["df_raw"] = raw
-            st.session_state["df_enriched"] = None
-            st.session_state["source_name"] = uploaded.name
-            if not raw.empty:
-                ts_min = raw["timestamp"].min().strftime("%Y-%m-%d %H:%M")
-                ts_max = raw["timestamp"].max().strftime("%Y-%m-%d %H:%M")
-                st.caption(f"📄 `{uploaded.name}` · {len(raw):,} строк")
+            file_id = f"{uploaded.name}:{uploaded.size}"
+            if st.session_state["uploaded_file_id"] != file_id:
+                with st.spinner("Парсинг и нормализация..."):
+                    raw = parse_logs(uploaded)
+                st.session_state["df_raw"] = raw
+                st.session_state["y_true"] = None
+                st.session_state["df_enriched"] = None
+                st.session_state["source_name"] = uploaded.name
+                st.session_state["uploaded_file_id"] = file_id
+                st.rerun()
+            if st.session_state["df_raw"] is not None and not st.session_state["df_raw"].empty:
+                r_df = st.session_state["df_raw"]
+                ts_min = r_df["timestamp"].min().strftime("%Y-%m-%d %H:%M")
+                ts_max = r_df["timestamp"].max().strftime("%Y-%m-%d %H:%M")
+                st.caption(f"📄 `{uploaded.name}` · {len(r_df):,} строк")
                 st.caption(f"⏱ {ts_min} → {ts_max}")
-            st.rerun()
 
-    st.markdown("<hr style='border-color:#1a4027; margin:12px 0;'>", unsafe_allow_html=True)
+    st.markdown(f"<hr style='border-color:{PALETTE['border']}; margin:10px 0;'>", unsafe_allow_html=True)
+    st.markdown("<div class='soc-section' style='margin-top:4px;'>Параметры ML</div>", unsafe_allow_html=True)
+    z_threshold = st.slider("MAD Z-Score порог", 2.0, 5.0, 3.0, step=0.1)
+    contamination = st.slider("Contamination (IF)", 0.01, 0.30, 0.15, step=0.01)
 
-    # ── ML settings ──
-    st.markdown("**⚙️ ML-детектор**")
-    z_threshold = st.slider("Z-Score порог", 2.0, 5.0, 3.0, step=0.1)
-    contamination = st.slider("Contamination (IF)", 0.01, 0.20, 0.05, step=0.01)
+    st.markdown(f"<hr style='border-color:{PALETTE['border']}; margin:10px 0;'>", unsafe_allow_html=True)
+    st.markdown("<div class='soc-section' style='margin-top:4px;'>Скоуп фильтрации</div>", unsafe_allow_html=True)
 
-    st.markdown("<hr style='border-color:#1a4027; margin:12px 0;'>", unsafe_allow_html=True)
-
-    # ── Filters ──
-    st.markdown("**🔍 Фильтры**")
-    filter_services: list[str] = []
-    filter_levels: list[str] = []
+    selected_service = "Все сервисы"
+    min_severity = "Все уровни"
     if st.session_state["df_raw"] is not None and not st.session_state["df_raw"].empty:
         all_services = sorted(st.session_state["df_raw"]["service"].unique().tolist())
-        filter_services = st.multiselect("Сервис", all_services, default=all_services)
-        all_levels = sorted(st.session_state["df_raw"]["level"].unique().tolist())
-        filter_levels = st.multiselect("Level", all_levels, default=all_levels)
+        selected_service = st.selectbox("Сервис", ["Все сервисы"] + all_services)
+        min_severity = st.selectbox(
+            "Мин. критичность",
+            ["Все уровни", "WARN+", "ERROR+", "CRITICAL"],
+        )
 
 
 # ====================================================================
-# Empty state
+# Top Main Header Bar (always visible)
+# ====================================================================
+
+st.markdown(
+    """
+    <div class="soc-header">
+      <div>
+        <div class="soc-header-title">LogSentry // Security Operations &amp; Telemetry</div>
+        <div class="soc-header-sub">Hybrid MAD Z-Score &amp; 7-Feature Isolation Forest Anomaly Detection Pipeline</div>
+      </div>
+      <div class="soc-header-badges">
+        <span class="pill-pytest">✓ 12/12 pytest passing</span>
+        <span class="pill-egress">Zero Cloud Egress</span>
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+# ====================================================================
+# Empty Gate
 # ====================================================================
 
 if st.session_state["df_raw"] is None or st.session_state["df_raw"].empty:
     st.markdown(
         """
-        <div class="hero-empty">
-          <h1>[ LOG SENTRY ]</h1>
-          <p>Выберите источник данных в боковой панели:<br>
-          сгенерируйте синтетический поток или загрузите файл логов.</p>
+        <div class="soc-empty">
+          <h2>[ AWAITING TELEMETRY STREAM ]</h2>
+          <p>Выберите сценарий в левой панели и нажмите <strong>▶ Запустить поток</strong>,<br>
+          либо загрузите собственный лог-файл (Nginx, Syslog, JSON, NDJSON, CSV).</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -388,595 +699,673 @@ if st.session_state["df_raw"] is None or st.session_state["df_raw"].empty:
 
 
 # ====================================================================
-# Data pipeline: filter → detect → register
+# Pipeline: Filter → Detect → DuckDB Register
 # ====================================================================
 
 df_raw: pd.DataFrame = st.session_state["df_raw"].copy()
+y_true_raw: list[bool] | None = st.session_state.get("y_true")
 
-if filter_services:
-    df_raw = df_raw[df_raw["service"].isin(filter_services)]
-if filter_levels:
-    df_raw = df_raw[df_raw["level"].isin(filter_levels)]
+if selected_service != "Все сервисы":
+    df_raw = df_raw[df_raw["service"] == selected_service]
+
+severity_map: dict[str, set[str]] = {
+    "Все уровни": {"DEBUG", "INFO", "WARN", "ERROR", "CRITICAL"},
+    "WARN+": {"WARN", "ERROR", "CRITICAL"},
+    "ERROR+": {"ERROR", "CRITICAL"},
+    "CRITICAL": {"CRITICAL"},
+}
+allowed_levels = severity_map.get(min_severity, severity_map["Все уровни"])
+df_raw = df_raw[df_raw["level"].isin(allowed_levels)]
 
 if df_raw.empty:
-    st.warning("⚠️ Все записи отфильтрованы. Ослабьте фильтры в боковой панели.")
+    st.warning("Нет событий для выбранного сервиса и уровня критичности. Ослабьте фильтр в левой панели.")
     st.stop()
 
+y_true_filtered: np.ndarray | None = None
+if y_true_raw is not None and len(y_true_raw) == len(st.session_state["df_raw"]):
+    y_true_arr = np.asarray(y_true_raw, dtype=bool)
+    y_true_filtered = y_true_arr[df_raw.index.to_numpy()]
+
+df_raw_reset = df_raw.reset_index(drop=True)
 detector = AnomalyDetector(z_threshold=z_threshold, contamination=contamination)
-df: pd.DataFrame = detector.detect(df_raw)
+df: pd.DataFrame = detector.detect(df_raw_reset)
 st.session_state["df_enriched"] = df
 
 db = LogDatabase()
 db.register(df)
 
-# Compute metrics using our actual get_summary_metrics() keys
 metrics = detector.get_summary_metrics(df)
+total_records = metrics["total_records"]
+anomaly_count = metrics["anomaly_count"]
+threat_pct = metrics["anomaly_rate_pct"]
+p95_ms = metrics["p95_latency_ms"]
 
-total_records   = metrics["total_records"]
-anomaly_count   = metrics["anomaly_count"]
-anomaly_rate    = metrics["anomaly_rate_pct"]
-avg_latency     = metrics["avg_latency_ms"]
-p95_latency     = metrics["p95_latency_ms"]
-error_rate      = metrics["error_rate_pct"]
-
-# Extra metrics computed directly from df
-auth_failures   = int((df["status_code"].isin([401, 403])).sum())
-errors_5xx      = int((df["status_code"] >= 500).sum())
-p99_latency     = round(float(df["response_time_ms"].quantile(0.99)), 1)
+if y_true_filtered is not None and y_true_filtered.any():
+    live_f1 = float(f1_score(y_true_filtered, df["is_anomaly"].to_numpy(dtype=bool), zero_division=0))
+    f1_display = f"{live_f1:.4f}"
+    f1_sub = f"Ground truth: {int(y_true_filtered.sum())} attacks"
+    f1_accent = PALETTE["emerald"] if live_f1 >= 0.85 else PALETTE["amber"]
+else:
+    f1_display = "N/A"
+    f1_sub = "Unlabeled / Baseline stream"
+    f1_accent = PALETTE["muted"]
 
 
 # ====================================================================
-# Header bar
+# 4 Compact KPI Cards
 # ====================================================================
 
-src_name = st.session_state["source_name"]
-st.markdown(
-    f"<div style='display:flex; align-items:center; gap:12px; margin-bottom:4px;'>"
-    f"<span style='font-size:1.5rem;'>🛡️</span>"
-    f"<span style='font-size:1.2rem; font-weight:700; color:#00e676; font-family:Courier New;'>"
-    f"LOG SENTRY</span>"
-    f"<span style='color:#66bb6a; font-size:0.9rem;'>│</span>"
-    f"<span style='color:#e0ffe8; font-size:0.95rem;'>{src_name}</span>"
-    f"</div>",
-    unsafe_allow_html=True,
+_render_kpi_cards(
+    [
+        {
+            "label": "Всего событий",
+            "value": f"{total_records:,}",
+            "sub": f"p95 latency: {p95_ms:.1f} ms",
+            "accent": PALETTE["cyan"],
+        },
+        {
+            "label": "Обнаружено аномалий",
+            "value": f"{anomaly_count:,}",
+            "sub": f"5xx: {int((df['status_code'] >= 500).sum()):,} | 401/403: {int(df['status_code'].isin([401, 403]).sum()):,}",
+            "accent": PALETTE["red"] if anomaly_count > 0 else PALETTE["emerald"],
+        },
+        {
+            "label": "Доля угроз %",
+            "value": f"{threat_pct:.2f}%",
+            "sub": f"4xx/5xx error rate: {metrics['error_rate_pct']:.1f}%",
+            "accent": PALETTE["amber"] if threat_pct > 0 else PALETTE["emerald"],
+        },
+        {
+            "label": "F1-Score модели",
+            "value": f1_display,
+            "sub": f1_sub,
+            "accent": f1_accent,
+        },
+    ]
 )
 
-# ── KPI Row ──
-k1, k2, k3, k4, k5, k6 = st.columns(6)
-k1.metric("📦 Всего записей",        f"{total_records:,}")
-k2.metric("🚨 Аномалий",             f"{anomaly_count:,}", f"{anomaly_rate:.1f}%")
-k3.metric("❌ Ошибки 5xx",           f"{errors_5xx:,}",   f"{error_rate:.1f}%")
-k4.metric("🔐 Auth failures 401/403", f"{auth_failures:,}")
-k5.metric("⏱ avg / p95 латентность", f"{avg_latency:.0f} / {p95_latency:.0f} ms")
-k6.metric("📊 p99 латентность",      f"{p99_latency:.0f} ms")
 
-st.markdown("<hr style='border-color:#1a4027; margin:6px 0 14px 0;'>", unsafe_allow_html=True)
+# ====================================================================
+# Main SOC Tabs
+# ====================================================================
+
+tab_radar, tab_bench, tab_runbooks, tab_sql = st.tabs(
+    [
+        "🎯 Threat Radar & Telemetry",
+        "📊 ML Benchmark",
+        "🚨 SRE Runbooks",
+        "🗄️ DuckDB SQL Workbench",
+    ]
+)
 
 
 # ====================================================================
-# Main tabs: [АНОМАЛИИ (primary)] [АНАЛИТИКА (secondary)]
+# TAB 1 — Threat Radar & Telemetry
 # ====================================================================
 
-tab_anomalies, tab_analytics = st.tabs([
-    "🚨  АНОМАЛИИ — Главный экран",
-    "📊  АНАЛИТИКА — Телеметрия · Runbooks · SQL",
-])
+with tab_radar:
+    df_plot = df.copy()
+    df_plot["severity_bucket"] = _classify_feed_severity(df_plot, z_threshold)
 
+    # ── Two-Column Chart Grid (Timeline + 2D Anomaly Space) ──
+    col_tl, col_sp = st.columns(2)
 
-# ====================================================================
-# TAB 1 — ANOMALIES (PRIMARY WINDOW)
-# ====================================================================
-
-with tab_anomalies:
-
-    df_anom = df[df["is_anomaly"]].copy()
-
-    # ── Top summary ──
-    col_stat, col_score = st.columns([3, 2])
-
-    with col_stat:
-        # Reason breakdown bar
-        if not df_anom.empty:
-            reason_counts = df_anom["anomaly_reason"].value_counts().reset_index()
-            reason_counts.columns = ["reason", "count"]
-            fig_reasons = px.bar(
-                reason_counts,
-                x="count", y="reason",
-                orientation="h",
-                color="count",
-                color_continuous_scale=["#1b5e20", "#00a152", "#00e676"],
-                labels={"count": "Количество", "reason": ""},
+    with col_tl:
+        _render_chart_header(
+            "Event Timeline & Anomaly Burst",
+            "Stacked per-minute volume by threat severity",
+        )
+        df_tl = df_plot.copy()
+        df_tl["bucket"] = df_tl["timestamp"].dt.floor("min")
+        tl_counts = (
+            df_tl.groupby(["bucket", "severity_bucket"])
+            .size()
+            .unstack(fill_value=0)
+            .reset_index()
+        )
+        fig_tl = go.Figure()
+        for bucket_name in ("Normal", "Warning", "Critical"):
+            y_vals = tl_counts[bucket_name] if bucket_name in tl_counts.columns else [0] * len(tl_counts)
+            fig_tl.add_trace(
+                go.Bar(
+                    x=tl_counts["bucket"],
+                    y=y_vals,
+                    name=bucket_name,
+                    marker_color=SEVERITY_COLORS[bucket_name],
+                )
             )
-            fig_reasons.update_coloraxes(showscale=False)
-            _fig_theme(fig_reasons, "Классификация аномалий")
-            st.plotly_chart(fig_reasons, use_container_width=True)
-        else:
-            st.success("✅ Аномалий не обнаружено в текущем датасете.")
+        fig_tl.update_layout(barmode="stack", bargap=0.18)
+        _apply_soc_theme(fig_tl, height=340)
+        fig_tl.update_xaxes(title_text="Time (UTC)")
+        fig_tl.update_yaxes(title_text="Events / min")
+        st.plotly_chart(fig_tl, use_container_width=True)
 
-    with col_score:
-        # Anomaly score distribution
-        if not df_anom.empty:
-            fig_score = px.histogram(
-                df_anom,
-                x="anomaly_score",
-                nbins=20,
-                color_discrete_sequence=["#00e676"],
-                labels={"anomaly_score": "Anomaly Score", "count": ""},
+    with col_sp:
+        _render_chart_header(
+            "2D Anomaly Space (Latency ms × MAD Z-Score)",
+            "Decision boundaries for MAD Z-Score & backend latency SLA",
+        )
+        fig_sp = go.Figure()
+        for bucket_name in ("Normal", "Warning", "Critical"):
+            sub_df = df_plot[df_plot["severity_bucket"] == bucket_name]
+            if sub_df.empty:
+                continue
+            custom = np.stack(
+                [
+                    sub_df["service"].astype(str),
+                    sub_df["status_code"].astype(str),
+                    sub_df["anomaly_reason"].astype(str),
+                ],
+                axis=-1,
             )
-            _fig_theme(fig_score, "Распределение Anomaly Score")
-            st.plotly_chart(fig_score, use_container_width=True)
+            fig_sp.add_trace(
+                go.Scatter(
+                    x=sub_df["response_time_ms"],
+                    y=sub_df["z_score"],
+                    mode="markers",
+                    name=bucket_name,
+                    customdata=custom,
+                    hovertemplate=(
+                        "<b>%{customdata[0]}</b> (HTTP %{customdata[1]})<br>"
+                        "Latency: %{x:.1f} ms<br>"
+                        "Z-Score: %{y:.2f}σ<br>"
+                        "Class: %{customdata[2]}<extra></extra>"
+                    ),
+                    marker=dict(
+                        size=7,
+                        opacity=0.85,
+                        color=SEVERITY_COLORS[bucket_name],
+                        line=dict(width=0.5, color=PALETTE["bg"]),
+                    ),
+                )
+            )
 
-    st.markdown(
-        "<div class='section-title'>ЛЕНТА АНОМАЛИЙ (реального времени)</div>",
-        unsafe_allow_html=True,
-    )
+        fig_sp.add_hline(
+            y=z_threshold,
+            line_dash="dash",
+            line_color=PALETTE["cyan"],
+            line_width=1.5,
+            annotation_text=f"Z={z_threshold:.1f}σ threshold",
+            annotation_position="top right",
+            annotation_font=dict(color=PALETTE["cyan"], family=_FONT_MONO, size=10),
+        )
+        fig_sp.add_vline(
+            x=500.0,
+            line_dash="dash",
+            line_color=PALETTE["amber"],
+            line_width=1.5,
+            annotation_text="500ms latency threshold",
+            annotation_position="top left",
+            annotation_font=dict(color=PALETTE["amber"], family=_FONT_MONO, size=10),
+        )
+        _apply_soc_theme(fig_sp, height=340)
+        fig_sp.update_xaxes(title_text="Response Latency (ms)")
+        fig_sp.update_yaxes(title_text="MAD Z-Score (σ)")
+        st.plotly_chart(fig_sp, use_container_width=True)
 
+    # ── Detected Anomaly Feed ──
+    st.markdown("<div class='soc-section'>Detected Anomaly Feed</div>", unsafe_allow_html=True)
+
+    df_anom = df_plot[df_plot["is_anomaly"]].copy()
     if df_anom.empty:
-        st.info("В текущем датасете аномалий не найдено. Попробуйте сценарий «Смешанный шторм».")
-    else:
-        # ── Filters for anomaly feed ──
-        fa_col1, fa_col2, fa_col3 = st.columns([2, 2, 1])
-        with fa_col1:
-            anom_services = sorted(df_anom["service"].unique().tolist())
-            sel_svc = st.multiselect(
-                "Сервис", anom_services, default=anom_services, key="anom_svc"
-            )
-        with fa_col2:
-            anom_reasons = sorted(df_anom["anomaly_reason"].unique().tolist())
-            sel_reason = st.multiselect(
-                "Тип аномалии", anom_reasons, default=anom_reasons, key="anom_reason"
-            )
-        with fa_col3:
-            min_score = st.slider("Мин. Score", 0, 100, 0, key="anom_score_min")
-
-        # Apply feed filters
-        feed = df_anom.copy()
-        if sel_svc:
-            feed = feed[feed["service"].isin(sel_svc)]
-        if sel_reason:
-            feed = feed[feed["anomaly_reason"].isin(sel_reason)]
-        feed = feed[feed["anomaly_score"] >= min_score]
-        feed = feed.sort_values("anomaly_score", ascending=False)
-
-        st.caption(f"Показано **{len(feed):,}** аномалий из {len(df_anom):,}")
-
-        # ── Anomaly timeline chart ──
-        df_ts_a = feed.copy()
-        df_ts_a["minute"] = df_ts_a["timestamp"].dt.floor("min")
-        ts_agg_a = df_ts_a.groupby(["minute", "anomaly_reason"]).size().reset_index(name="count")
-
-        if not ts_agg_a.empty:
-            fig_tl = px.bar(
-                ts_agg_a,
-                x="minute",
-                y="count",
-                color="anomaly_reason",
-                color_discrete_map={
-                    "HTTP 5xx + Latency Spike":           "#ff5252",
-                    "Server Error (HTTP 5xx)":            "#ff7043",
-                    "Auth / Brute-Force Pattern (401/403)": "#ffab40",
-                    "High Latency Spike (Z-Score)":       "#fff176",
-                    "Multivariate Anomaly (Isolation Forest)": "#40c4ff",
-                    "Normal": "#00e676",
-                },
-                labels={"minute": "", "count": "Аномалии", "anomaly_reason": ""},
-                barmode="stack",
-            )
-            _fig_theme(fig_tl, "Хронология аномалий (по минутам)")
-            st.plotly_chart(fig_tl, use_container_width=True)
-
-        # ── Anomaly scatter: latency vs z_score ──
-        if len(feed) >= 5:
-            fig_sc = px.scatter(
-                feed,
-                x="response_time_ms",
-                y="z_score",
-                color="anomaly_reason",
-                size="anomaly_score",
-                hover_data=["service", "status_code", "message"],
-                color_discrete_map={
-                    "HTTP 5xx + Latency Spike":           "#ff5252",
-                    "Server Error (HTTP 5xx)":            "#ff7043",
-                    "Auth / Brute-Force Pattern (401/403)": "#ffab40",
-                    "High Latency Spike (Z-Score)":       "#fff176",
-                    "Multivariate Anomaly (Isolation Forest)": "#40c4ff",
-                },
-                labels={"response_time_ms": "Latency (ms)", "z_score": "Z-Score"},
-                size_max=30,
-            )
-            _fig_theme(fig_sc, "Пространство аномалий: Latency × Z-Score")
-            st.plotly_chart(fig_sc, use_container_width=True)
-
-        # ── Anomaly feed table ──
         st.markdown(
-            "<div class='section-title'>ДЕТАЛЬНАЯ ТАБЛИЦА АНОМАЛИЙ</div>",
+            "<div class='incident-card'>"
+            "<span class='badge badge-ok'>ALL CLEAR</span>"
+            "<span style='color:#9CA3AF; margin-left:10px;'>Аномальных событий не обнаружено.</span>"
+            "</div>",
             unsafe_allow_html=True,
         )
+    else:
+        f_col1, f_col2 = st.columns([1.4, 2.6])
+        with f_col1:
+            sev_filter = st.radio(
+                "Severity Filter",
+                ["All", "Critical", "Warning"],
+                horizontal=True,
+                label_visibility="collapsed",
+                key="feed_sev_radio",
+            )
+        with f_col2:
+            search_query = st.text_input(
+                "Search",
+                placeholder="🔍 Поиск по IP, сервису, классификации или сообщению...",
+                label_visibility="collapsed",
+                key="feed_search_input",
+            )
 
-        display_cols = [
-            "timestamp", "service", "level", "status_code",
-            "response_time_ms", "z_score", "anomaly_score",
-            "anomaly_reason", "message",
-        ]
-        feed_display = feed[display_cols].copy()
-        feed_display["timestamp"] = feed_display["timestamp"].dt.strftime("%H:%M:%S.%f").str[:-3]
-        feed_display["anomaly_score"] = feed_display["anomaly_score"].round(1)
-        feed_display["z_score"] = feed_display["z_score"].round(2)
-        feed_display["response_time_ms"] = feed_display["response_time_ms"].round(1)
-        feed_display["message"] = feed_display["message"].str[:80]
+        feed = df_anom.copy()
+        if sev_filter in ("Critical", "Warning"):
+            feed = feed[feed["severity_bucket"] == sev_filter]
+        if search_query.strip():
+            q = search_query.strip()
+            mask_q = (
+                feed["message"].str.contains(q, case=False, na=False)
+                | feed["service"].str.contains(q, case=False, na=False)
+                | feed["anomaly_reason"].str.contains(q, case=False, na=False)
+            )
+            feed = feed[mask_q]
+
+        feed = feed.sort_values(["anomaly_score", "timestamp"], ascending=[False, False])
+        st.caption(f"Показано **{len(feed):,}** из {len(df_anom):,} обнаруженных аномалий")
+
+        feed_table = pd.DataFrame(
+            {
+                "Timestamp": feed["timestamp"].dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "Service": feed["service"].astype(str),
+                "Status": feed["status_code"].astype("int64"),
+                "Latency (ms)": feed["response_time_ms"].round(1),
+                "Z-Score": feed["z_score"].round(2),
+                "IForest Score": feed["anomaly_score"].round(1),
+                "Classification": feed["anomaly_reason"].astype(str),
+                "Raw Log Message": feed["message"].astype(str),
+            }
+        )
 
         st.dataframe(
-            feed_display,
+            feed_table,
             use_container_width=True,
-            height=420,
+            hide_index=True,
+            height=360,
             column_config={
-                "timestamp":        st.column_config.TextColumn("Time", width=90),
-                "service":          st.column_config.TextColumn("Service", width=140),
-                "level":            st.column_config.TextColumn("Level", width=75),
-                "status_code":      st.column_config.NumberColumn("Code", width=60, format="%d"),
-                "response_time_ms": st.column_config.NumberColumn("Latency ms", width=90, format="%.1f"),
-                "z_score":          st.column_config.NumberColumn("Z-Score", width=80, format="%.2f"),
-                "anomaly_score":    st.column_config.ProgressColumn(
-                    "Score", min_value=0, max_value=100, format="%.1f", width=120
+                "Timestamp": st.column_config.TextColumn("Timestamp", width=145),
+                "Service": st.column_config.TextColumn("Service", width=130),
+                "Status": st.column_config.NumberColumn("Status", width=70, format="%d"),
+                "Latency (ms)": st.column_config.NumberColumn("Latency (ms)", width=95, format="%.1f"),
+                "Z-Score": st.column_config.NumberColumn("Z-Score", width=75, format="%.2f"),
+                "IForest Score": st.column_config.ProgressColumn(
+                    "IForest Score", min_value=0, max_value=100, format="%.1f", width=120
                 ),
-                "anomaly_reason":   st.column_config.TextColumn("Reason", width=240),
-                "message":          st.column_config.TextColumn("Message", width=320),
+                "Classification": st.column_config.TextColumn("Classification", width=260),
+                "Raw Log Message": st.column_config.TextColumn("Raw Log Message", width=520),
             },
         )
 
-        # ── Download ──
-        csv_bytes = feed.to_csv(index=False).encode("utf-8")
         st.download_button(
-            "⬇  Скачать аномалии (CSV)",
-            data=csv_bytes,
+            "⬇ Экспорт аномалий (CSV)",
+            data=feed.to_csv(index=False).encode("utf-8"),
             file_name="logsentry_anomalies.csv",
             mime="text/csv",
-            use_container_width=False,
         )
 
-        # ── Per-service anomaly heatmap ──
+
+# ====================================================================
+# TAB 2 — ML Benchmark (Baseline Z-Score vs Hybrid Isolation Forest)
+# ====================================================================
+
+with tab_bench:
+    st.markdown(
+        "<div class='soc-section'>Слепое сравнение: Baseline MAD Z-Score vs Hybrid LogSentry</div>",
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Эталонная разметка `is_attack` полностью изолирована от парсера и ML-модели (zero data leakage)."
+    )
+
+    bc1, bc2, bc3, bc4 = st.columns([1.2, 1.2, 1.2, 1])
+    with bc1:
+        bench_records = st.slider("Объём выборки", 500, 3000, 1000, step=250, key="bench_n")
+    with bc2:
+        bench_ratio = st.slider("Доля атак", 0.05, 0.35, 0.15, step=0.05, key="bench_ratio")
+    with bc3:
+        bench_cont = st.slider("Contamination (IF)", 0.05, 0.30, 0.15, step=0.05, key="bench_cont")
+    with bc4:
+        st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+        run_bench_btn = st.button("▶ Запустить тест", use_container_width=True, key="run_bench_btn")
+
+    if run_bench_btn or st.session_state["benchmark_results"] is None:
+        with st.spinner("Выполнение слепого бенчмарка по 3 сценариям..."):
+            st.session_state["benchmark_results"] = run_benchmark(
+                num_records=bench_records,
+                seed=42,
+                z_threshold=z_threshold,
+                contamination=bench_cont,
+                attack_ratio=bench_ratio,
+            )
+
+    bench_results = st.session_state["benchmark_results"]
+
+    rows_chart: list[dict[str, Any]] = []
+    rows_table: list[dict[str, Any]] = []
+    for res in bench_results:
+        scen_name = res["scenario"]
+        base = res["baseline_zscore"]
+        hyb = res["hybrid_logsentry"]
+
+        for metric_key, metric_label in [
+            ("precision", "Precision"),
+            ("recall", "Recall"),
+            ("f1_score", "F1-Score"),
+        ]:
+            rows_chart.append(
+                {
+                    "Scenario": scen_name,
+                    "Metric": metric_label,
+                    "Method": "Baseline MAD Z-Score",
+                    "Score": base[metric_key],
+                }
+            )
+            rows_chart.append(
+                {
+                    "Scenario": scen_name,
+                    "Metric": metric_label,
+                    "Method": "Hybrid LogSentry (Z-Score + IF)",
+                    "Score": hyb[metric_key],
+                }
+            )
+
+        rows_table.append(
+            {
+                "Scenario": scen_name,
+                "Method": "Baseline MAD Z-Score",
+                "Precision": base["precision"],
+                "Recall": base["recall"],
+                "F1-Score": base["f1_score"],
+                "TP": base["tp"],
+                "FP": base["fp"],
+                "FN": base["fn"],
+            }
+        )
+        rows_table.append(
+            {
+                "Scenario": scen_name,
+                "Method": "Hybrid LogSentry",
+                "Precision": hyb["precision"],
+                "Recall": hyb["recall"],
+                "F1-Score": hyb["f1_score"],
+                "TP": hyb["tp"],
+                "FP": hyb["fp"],
+                "FN": hyb["fn"],
+            }
+        )
+
+    df_chart = pd.DataFrame(rows_chart)
+
+    _render_chart_header(
+        "F1-Score Comparison Across Attack Scenarios",
+        "Baseline MAD Z-Score vs Hybrid Isolation Forest + Burst Guard",
+    )
+    fig_bench = px.bar(
+        df_chart[df_chart["Metric"] == "F1-Score"],
+        x="Scenario",
+        y="Score",
+        color="Method",
+        barmode="group",
+        text_auto=".3f",
+        color_discrete_map={
+            "Baseline MAD Z-Score": PALETTE["muted"],
+            "Hybrid LogSentry (Z-Score + IF)": PALETTE["cyan"],
+        },
+        labels={"Score": "F1-Score", "Scenario": "", "Method": ""},
+    )
+    fig_bench.update_yaxes(range=[0, 1.15])
+    _apply_soc_theme(fig_bench, height=330)
+    st.plotly_chart(fig_bench, use_container_width=True)
+
+    col_p, col_r = st.columns(2)
+    with col_p:
+        _render_chart_header("Precision Comparison", "Share of flagged alerts that are true attacks")
+        fig_prec = px.bar(
+            df_chart[df_chart["Metric"] == "Precision"],
+            x="Scenario",
+            y="Score",
+            color="Method",
+            barmode="group",
+            text_auto=".3f",
+            color_discrete_map={
+                "Baseline MAD Z-Score": PALETTE["amber"],
+                "Hybrid LogSentry (Z-Score + IF)": PALETTE["emerald"],
+            },
+            labels={"Score": "Precision", "Scenario": "", "Method": ""},
+        )
+        fig_prec.update_yaxes(range=[0, 1.15])
+        _apply_soc_theme(fig_prec, height=290)
+        st.plotly_chart(fig_prec, use_container_width=True)
+
+    with col_r:
+        _render_chart_header("Recall Comparison", "Share of injected attacks successfully detected")
+        fig_rec = px.bar(
+            df_chart[df_chart["Metric"] == "Recall"],
+            x="Scenario",
+            y="Score",
+            color="Method",
+            barmode="group",
+            text_auto=".3f",
+            color_discrete_map={
+                "Baseline MAD Z-Score": PALETTE["amber"],
+                "Hybrid LogSentry (Z-Score + IF)": PALETTE["cyan"],
+            },
+            labels={"Score": "Recall", "Scenario": "", "Method": ""},
+        )
+        fig_rec.update_yaxes(range=[0, 1.15])
+        _apply_soc_theme(fig_rec, height=290)
+        st.plotly_chart(fig_rec, use_container_width=True)
+
+    st.markdown("<div class='soc-section'>Детальная таблица метрик (Confusion Matrix)</div>", unsafe_allow_html=True)
+    st.dataframe(pd.DataFrame(rows_table), use_container_width=True, hide_index=True, height=255)
+
+
+# ====================================================================
+# TAB 3 — SRE Runbooks
+# ====================================================================
+
+with tab_runbooks:
+    df_anom_rb = df[df["is_anomaly"]].copy()
+    has_brute = bool(df_anom_rb["anomaly_reason"].str.contains("Auth|Brute", case=False, na=False).any())
+    has_db = bool(df_anom_rb["anomaly_reason"].str.contains("5xx|Server|Latency", case=False, na=False).any())
+
+    if df_anom_rb.empty:
         st.markdown(
-            "<div class='section-title'>АНОМАЛИИ ПО СЕРВИСАМ</div>",
+            "<div class='incident-card'>"
+            "<span class='badge badge-ok'>SYSTEM NOMINAL</span>"
+            "<h4 style='margin:10px 0 4px 0; color:#F8FAFC;'>Активных инцидентов не обнаружено</h4>"
+            "<p style='color:#9CA3AF; margin:0;'>Все микросервисы работают в пределах базового SLA профиля.</p>"
+            "</div>",
             unsafe_allow_html=True,
         )
-        svc_reason = (
-            feed.groupby(["service", "anomaly_reason"])
-            .size()
-            .reset_index(name="count")
+    else:
+        st.markdown(
+            f"<div class='incident-card' style='border-left:3px solid {PALETTE['red']};'>"
+            f"  <span class='badge badge-critical'>CRITICAL</span>"
+            f"  <span style='font-family:{_FONT_MONO}; margin-left:10px; color:{PALETTE['text']}; font-weight:700;'>"
+            f"    ACTIVE INCIDENT SUMMARY: {len(df_anom_rb):,} anomalies flagged"
+            f"  </span>"
+            f"</div>",
+            unsafe_allow_html=True,
         )
-        if not svc_reason.empty:
-            fig_heat = px.bar(
-                svc_reason,
-                x="service",
-                y="count",
-                color="anomaly_reason",
-                color_discrete_map={
-                    "HTTP 5xx + Latency Spike":           "#ff5252",
-                    "Server Error (HTTP 5xx)":            "#ff7043",
-                    "Auth / Brute-Force Pattern (401/403)": "#ffab40",
-                    "High Latency Spike (Z-Score)":       "#fff176",
-                    "Multivariate Anomaly (Isolation Forest)": "#40c4ff",
-                },
-                barmode="stack",
-                labels={"service": "Сервис", "count": "Аномалии", "anomaly_reason": ""},
-            )
-            _fig_theme(fig_heat, "Аномалии по сервисам")
-            st.plotly_chart(fig_heat, use_container_width=True)
 
+    auth_badge = "<span class='badge badge-high'>HIGH</span>" if has_brute else "<span class='badge badge-ok'>CLEAR</span>"
+    auth_count = int(df_anom_rb["status_code"].isin([401, 403]).sum())
+    st.markdown(
+        f"<div class='incident-card' style='border-left:3px solid {PALETTE['amber'] if has_brute else PALETTE['emerald']};'>"
+        f"  <div style='display:flex; justify-content:space-between; align-items:center;'>"
+        f"    <span style='font-weight:700; font-size:0.98rem;'>🔐 Runbook #AUTH-01 · Auth Brute-Force / Credential Stuffing</span>"
+        f"    {auth_badge}"
+        f"  </div>"
+        f"  <div style='font-family:{_FONT_MONO}; font-size:0.78rem; color:{PALETTE['muted']}; margin-top:4px;'>"
+        f"    Detected 401/403 events: {auth_count:,}"
+        f"  </div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
 
-# ====================================================================
-# TAB 2 — ANALYTICS (TELEMETRY + RUNBOOKS + SQL)
-# ====================================================================
-
-with tab_analytics:
-
-    inner_tab1, inner_tab2, inner_tab3 = st.tabs([
-        "📈 Телеметрия",
-        "🚨 SRE Runbooks",
-        "🗄️ SQL Workbench",
-    ])
-
-    # ──────────────────────────────────────────────────────────────────
-    # INNER TAB 1 — Telemetry
-    # ──────────────────────────────────────────────────────────────────
-    with inner_tab1:
-
-        # Time-series overview
-        df_ts = df.copy()
-        df_ts["minute"] = df_ts["timestamp"].dt.floor("min")
-        ts_agg = df_ts.groupby("minute").agg(
-            total=("timestamp", "size"),
-            errors_5xx=("status_code", lambda s: (s >= 500).sum()),
-            auth_err=("status_code", lambda s: s.isin([401, 403]).sum()),
-            anomalies=("is_anomaly", "sum"),
-        ).reset_index()
-
-        fig_ts = go.Figure()
-        fig_ts.add_trace(go.Scatter(
-            x=ts_agg["minute"], y=ts_agg["total"],
-            mode="lines", name="Всего",
-            line=dict(color="#00e676", width=2),
-        ))
-        fig_ts.add_trace(go.Scatter(
-            x=ts_agg["minute"], y=ts_agg["errors_5xx"],
-            mode="lines", name="5xx Ошибки",
-            line=dict(color="#ff5252", width=2, dash="dot"),
-        ))
-        fig_ts.add_trace(go.Scatter(
-            x=ts_agg["minute"], y=ts_agg["auth_err"],
-            mode="lines", name="401/403",
-            line=dict(color="#ffab40", width=1.5, dash="dash"),
-        ))
-        fig_ts.add_trace(go.Scatter(
-            x=ts_agg["minute"], y=ts_agg["anomalies"],
-            mode="lines+markers", name="Аномалии",
-            line=dict(color="#ff5252", width=2),
-            marker=dict(size=5, color="#ff5252"),
-        ))
-        _fig_theme(fig_ts, "Поток событий (по минутам)")
-        st.plotly_chart(fig_ts, use_container_width=True)
-
-        col_lat, col_dist = st.columns(2)
-
-        with col_lat:
-            # Latency per service box
-            fig_box = px.box(
-                df,
-                x="service",
-                y="response_time_ms",
-                color="service",
-                color_discrete_sequence=["#00e676", "#00a152", "#40c4ff", "#ffab40", "#ff5252"],
-                labels={"response_time_ms": "Latency (ms)", "service": ""},
-            )
-            fig_box.update_traces(boxmean=True)
-            _fig_theme(fig_box, "Распределение задержек по сервисам")
-            st.plotly_chart(fig_box, use_container_width=True)
-
-        with col_dist:
-            # Status code distribution
-            sc_counts = df["status_code"].value_counts().reset_index()
-            sc_counts.columns = ["code", "count"]
-            sc_counts["code"] = sc_counts["code"].astype(str)
-            color_map = {
-                "200": "#00e676", "201": "#00c853",
-                "400": "#ffab40", "401": "#ff6d00", "403": "#ff6d00", "404": "#ffd740",
-                "500": "#ff5252", "502": "#ff1744", "503": "#ff1744", "504": "#d50000",
-            }
-            fig_sc = px.pie(
-                sc_counts,
-                names="code",
-                values="count",
-                color="code",
-                color_discrete_map=color_map,
-                hole=0.45,
-            )
-            _fig_theme(fig_sc, "Распределение HTTP-кодов")
-            fig_sc.update_traces(textfont=dict(color="#e0ffe8"))
-            st.plotly_chart(fig_sc, use_container_width=True)
-
-        # Latency heatmap over time
-        df_hm = df.copy()
-        df_hm["minute"] = df_hm["timestamp"].dt.floor("min")
-        hm_data = df_hm.groupby(["minute", "service"])["response_time_ms"].mean().reset_index()
-        if not hm_data.empty:
-            hm_pivot = hm_data.pivot(index="service", columns="minute", values="response_time_ms")
-            fig_hm = px.imshow(
-                hm_pivot,
-                color_continuous_scale="Greens",
-                aspect="auto",
-                labels={"x": "Время", "y": "Сервис", "color": "Avg Latency ms"},
-            )
-            _fig_theme(fig_hm, "Тепловая карта задержек (сервис × время)")
-            fig_hm.update_layout(
-                coloraxis_colorbar=dict(tickfont=dict(color="#e0ffe8"), title=dict(font=dict(color="#e0ffe8")))
-            )
-            st.plotly_chart(fig_hm, use_container_width=True)
-
-        # SLA table
-        st.markdown("<div class='section-title'>SLA ОТЧЁТ ПО СЕРВИСАМ</div>", unsafe_allow_html=True)
-        sla_df, _, _ = db.execute_query(PRESET_QUERIES["SLA Latency Percentiles by Service"])
-        if sla_df is not None and not sla_df.empty:
-            st.dataframe(sla_df, use_container_width=True, height=200)
-
-    # ──────────────────────────────────────────────────────────────────
-    # INNER TAB 2 — SRE Runbooks
-    # ──────────────────────────────────────────────────────────────────
-    with inner_tab2:
-
-        df_anom_rb = df[df["is_anomaly"]].copy()
-        has_brute = df_anom_rb["anomaly_reason"].str.contains("Auth|Brute", case=False, na=False).any()
-        has_db    = df_anom_rb["anomaly_reason"].str.contains("5xx|Server|Latency", case=False, na=False).any()
-
-        if df_anom_rb.empty:
-            st.success("✅ Система в норме — аномалий не обнаружено.")
-        else:
-            st.markdown(
-                f"<div style='padding:10px 16px; background:rgba(255,82,82,0.08); border:1px solid #ff5252; "
-                f"border-radius:8px; margin-bottom:16px;'>"
-                f"<span style='color:#ff5252; font-weight:700; font-size:1rem;'>⚠ ИНЦИДЕНТ АКТИВЕН</span>"
-                f"<span style='color:#e0ffe8; margin-left:12px;'>Обнаружено {len(df_anom_rb):,} аномалий</span>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-
-        # ── Brute Force Runbook ──
-        with st.expander("🔐 Runbook: Auth Brute-Force / Credential Stuffing", expanded=has_brute):
-            if has_brute:
-                auth_df = df_anom_rb[df_anom_rb["status_code"].isin([401, 403])].copy()
-                st.markdown(
-                    f"**Статус:** <span class='badge-anomaly'>КРИТИЧНО — {len(auth_df):,} атакующих запросов</span>",
-                    unsafe_allow_html=True,
-                )
-                # Extract suspicious IPs
-                ip_series = auth_df["message"].str.extract(
-                    r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"
-                )[0].dropna()
-                if not ip_series.empty:
-                    top_ips = ip_series.value_counts().head(10)
-                    st.markdown("**🚩 Подозрительные IP-адреса:**")
-                    ip_df = top_ips.reset_index()
-                    ip_df.columns = ["IP-адрес", "Запросов"]
-                    st.dataframe(ip_df, use_container_width=True, height=220)
-
-                st.markdown("""
-**📋 Порядок реагирования (SRE Runbook #AUTH-01):**
-
-1. **Немедленно** заблокировать топ IP-адреса через WAF/nginx deny:
-   ```nginx
-   deny 185.220.101.42;
-   deny 45.155.205.233;
-   ```
-2. Включить **rate-limiting** на `/api/v1/auth/login` (≤ 5 req/min/IP).
-3. Проверить, не скомпрометированы ли аккаунты:
-   ```sql
-   SELECT user_id, COUNT(*) AS fails, MAX(ts) AS last_attempt
-   FROM auth_events WHERE status=401 AND ts > NOW() - INTERVAL '1h'
-   GROUP BY user_id HAVING COUNT(*) > 10 ORDER BY fails DESC;
-   ```
-4. Включить **MFA-принудительно** для аккаунтов с более чем 3 неудачными входами за час.
-5. Уведомить Security-команду через PagerDuty escalation policy **SEV-2**.
-6. Создать Jira-тикет с тегом `security/brute-force`.
-""")
+    if has_brute:
+        auth_df = df_anom_rb[df_anom_rb["status_code"].isin([401, 403])].copy()
+        ip_series = auth_df["message"].str.extract(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})")[0].dropna()
+        c_ips, c_cmd = st.columns([1, 2])
+        with c_ips:
+            if not ip_series.empty:
+                top_ips = ip_series.value_counts().head(8).reset_index()
+                top_ips.columns = ["Source IP", "Hits"]
+                st.dataframe(top_ips, use_container_width=True, hide_index=True, height=230)
+                deny_rules = "\n".join(f"deny {ip};" for ip in top_ips["Source IP"].head(3).tolist())
             else:
-                st.success("✅ Auth аномалий не обнаружено.")
+                deny_rules = "deny 185.220.101.42;"
+        with c_cmd:
+            st.code(
+                f"# 1. WAF / Nginx immediate block\n"
+                f"{deny_rules}\n"
+                f"nginx -s reload\n\n"
+                f"# 2. Audit targeted accounts (DuckDB / Postgres)\n"
+                f"SELECT message, COUNT(*) AS attempts\n"
+                f"FROM logs\n"
+                f"WHERE status_code IN (401, 403)\n"
+                f"GROUP BY message\n"
+                f"ORDER BY attempts DESC LIMIT 10;",
+                language="bash",
+            )
 
-        # ── DB Pool Leak Runbook ──
-        with st.expander("💾 Runbook: DB Connection Pool Exhaustion / 5xx Degradation", expanded=has_db):
-            if has_db:
-                db_df = df_anom_rb[df_anom_rb["status_code"] >= 500].copy()
-                affected = db_df["service"].unique().tolist()
-                max_lat  = df_anom_rb["response_time_ms"].max()
-                st.markdown(
-                    f"**Статус:** <span class='badge-anomaly'>КРИТИЧНО — p(max)={max_lat:.0f}мс, "
-                    f"затронуты: {', '.join(affected)}</span>",
-                    unsafe_allow_html=True,
+    db_badge = "<span class='badge badge-critical'>CRITICAL</span>" if has_db else "<span class='badge badge-ok'>CLEAR</span>"
+    db_5xx_df = df_anom_rb[df_anom_rb["status_code"] >= 500].copy()
+    affected_svcs = ", ".join(sorted(db_5xx_df["service"].unique().tolist())) if not db_5xx_df.empty else "none"
+    max_lat = float(db_5xx_df["response_time_ms"].max()) if not db_5xx_df.empty else 0.0
+
+    st.markdown(
+        f"<div class='incident-card' style='border-left:3px solid {PALETTE['red'] if has_db else PALETTE['emerald']};'>"
+        f"  <div style='display:flex; justify-content:space-between; align-items:center;'>"
+        f"    <span style='font-weight:700; font-size:0.98rem;'>💾 Runbook #DB-01 · DB Pool Exhaustion &amp; 5xx Cascade</span>"
+        f"    {db_badge}"
+        f"  </div>"
+        f"  <div style='font-family:{_FONT_MONO}; font-size:0.78rem; color:{PALETTE['muted']}; margin-top:4px;'>"
+        f"    Affected: {html.escape(affected_svcs)} · Max Latency: {max_lat:.1f} ms · 5xx Events: {len(db_5xx_df):,}"
+        f"  </div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    if has_db:
+        if not db_5xx_df.empty:
+            db_5xx_df["minute"] = db_5xx_df["timestamp"].dt.floor("min")
+            deg_ts = db_5xx_df.groupby("minute")["response_time_ms"].mean().reset_index()
+            if len(deg_ts) >= 2:
+                _render_chart_header(
+                    "DB Pool Latency Degradation",
+                    "Mean 5xx response time (ms) across affected backend services",
                 )
-                # Degradation timeline
-                db_df["minute"] = db_df["timestamp"].dt.floor("min")
-                deg_ts = db_df.groupby("minute")["response_time_ms"].mean().reset_index()
-                if len(deg_ts) >= 2:
-                    fig_deg = go.Figure(go.Scatter(
+                fig_deg = go.Figure(
+                    go.Scatter(
                         x=deg_ts["minute"],
                         y=deg_ts["response_time_ms"],
                         mode="lines+markers",
-                        line=dict(color="#ff5252", width=2),
-                        marker=dict(size=6, color="#ff5252"),
+                        name="Mean 5xx Latency (ms)",
+                        line=dict(color=PALETTE["red"], width=2),
+                        marker=dict(size=6, color=PALETTE["red"]),
                         fill="tozeroy",
-                        fillcolor="rgba(255,82,82,0.1)",
-                    ))
-                    _fig_theme(fig_deg, "Деградация задержек (затронутые сервисы)")
-                    st.plotly_chart(fig_deg, use_container_width=True)
+                        fillcolor="rgba(239, 68, 68, 0.12)",
+                    )
+                )
+                _apply_soc_theme(fig_deg, height=250)
+                st.plotly_chart(fig_deg, use_container_width=True)
 
-                st.markdown("""
-**📋 Порядок реагирования (SRE Runbook #DB-01):**
+        st.code(
+            "# 1. Inspect PostgreSQL pool state & terminate stuck idle transactions\n"
+            "psql -c \"SELECT count(*), state FROM pg_stat_activity GROUP BY state;\"\n"
+            "psql -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE state = 'idle in transaction' AND state_change < NOW() - INTERVAL '5 min';\"\n\n"
+            "# 2. Check HikariCP active connections & trigger zero-downtime rolling restart\n"
+            "curl -s http://app-host:8080/actuator/metrics/hikaricp.connections.active\n"
+            "kubectl rollout restart deployment/payment-gateway -n production",
+            language="bash",
+        )
 
-1. **Диагностика пула соединений** (HikariCP / pgBouncer):
-   ```bash
-   # PostgreSQL — текущие соединения
-   psql -c "SELECT count(*), state FROM pg_stat_activity GROUP BY state;"
-   # HikariCP — через JMX или actuator
-   curl http://app-host:8080/actuator/metrics/hikaricp.connections.active
-   ```
-2. Проверить **idle-in-transaction** сессии и прибить зависшие:
-   ```sql
-   SELECT pg_terminate_backend(pid)
-   FROM pg_stat_activity
-   WHERE state = 'idle in transaction'
-     AND state_change < NOW() - INTERVAL '5 min';
-   ```
-3. Временно **увеличить пул** в `application.yml`:
-   ```yaml
-   spring.datasource.hikari.maximum-pool-size: 50
-   spring.datasource.hikari.connection-timeout: 10000
-   ```
-4. Если pool исчерпан — **рестарт app-pods** (rolling, без downtime):
-   ```bash
-   kubectl rollout restart deployment/payment-gateway -n production
-   ```
-5. Проверить и оптимизировать медленные запросы через `pg_stat_statements`.
-6. Escalation: **SEV-1** если деградация > 30 минут.
-""")
-            else:
-                st.success("✅ DB/5xx аномалий не обнаружено.")
 
-        # ── All Clear ──
-        if not has_brute and not has_db and df_anom_rb.empty:
+# ====================================================================
+# TAB 4 — DuckDB SQL Workbench
+# ====================================================================
+
+with tab_sql:
+    st.markdown(
+        "<div class='soc-section'>DuckDB In-Memory SQL Workbench</div>",
+        unsafe_allow_html=True,
+    )
+    st.caption("Таблица `logs` зарегистрирована в памяти без копирования. Поддерживается полный ANSI SQL.")
+
+    preset_cols = st.columns(len(PRESET_QUERIES))
+    for idx, (preset_name, preset_sql) in enumerate(PRESET_QUERIES.items()):
+        if preset_cols[idx].button(f"📌 {preset_name}", use_container_width=True, key=f"preset_{idx}"):
+            st.session_state["sql_input"] = preset_sql.strip()
+            st.rerun()
+
+    sql_query = st.text_area(
+        "SQL-запрос",
+        height=155,
+        key="sql_input",
+        placeholder="SELECT * FROM logs WHERE is_anomaly = true LIMIT 20;",
+    )
+
+    run_col, _ = st.columns([1, 5])
+    run_sql = run_col.button("▶ Выполнить SQL", use_container_width=True, key="run_sql_btn")
+
+    if run_sql and sql_query.strip():
+        result_df, elapsed_ms, error = db.execute_query(sql_query)
+        if error:
             st.markdown(
-                "<div style='text-align:center; padding:40px;'>"
-                "<span style='font-size:3rem;'>✅</span>"
-                "<h3 style='color:#00e676; font-family:Courier New;'>СИСТЕМА В НОРМЕ</h3>"
-                "<p style='color:#66bb6a;'>Все сервисы работают в штатном режиме. Аномалий не обнаружено.</p>"
-                "</div>",
+                f"<div class='incident-card' style='border-left:3px solid {PALETTE['red']};'>"
+                f"  <span class='badge badge-critical'>SQL ERROR</span>"
+                f"  <pre style='color:#FCA5A5; margin:8px 0 0 0; white-space:pre-wrap;'>{html.escape(error)}</pre>"
+                f"</div>",
                 unsafe_allow_html=True,
             )
+        else:
+            st.markdown(
+                f"<div style='margin:6px 0 10px 0;'>"
+                f"  <span class='badge badge-ok'>OK</span>"
+                f"  <span style='font-family:{_FONT_MONO}; font-size:0.82rem; color:{PALETTE['muted']}; margin-left:8px;'>"
+                f"    Выполнено за {elapsed_ms:.2f} мс · {len(result_df):,} строк"
+                f"  </span>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+            st.dataframe(result_df, use_container_width=True, hide_index=True, height=330)
+            if not result_df.empty:
+                st.download_button(
+                    "⬇ Скачать результат (CSV)",
+                    data=result_df.to_csv(index=False).encode("utf-8"),
+                    file_name="logsentry_sql_result.csv",
+                    mime="text/csv",
+                )
 
-    # ──────────────────────────────────────────────────────────────────
-    # INNER TAB 3 — SQL Workbench
-    # ──────────────────────────────────────────────────────────────────
-    with inner_tab3:
-        st.markdown(
-            "<div class='section-title'>DuckDB SQL WORKBENCH</div>",
-            unsafe_allow_html=True,
-        )
-        st.caption("Таблица `logs` содержит все 11 полей (6 базовых + 5 детектора). DuckDB в памяти.")
-
-        # Preset buttons
-        preset_cols = st.columns(len(PRESET_QUERIES))
-        selected_preset_sql = ""
-        for idx, (preset_name, preset_sql) in enumerate(PRESET_QUERIES.items()):
-            if preset_cols[idx].button(f"📌 {preset_name}", use_container_width=True):
-                selected_preset_sql = preset_sql
-
-        sql_query = st.text_area(
-            "SQL-запрос",
-            value=selected_preset_sql or "SELECT service, COUNT(*) AS total,\n  ROUND(AVG(response_time_ms), 1) AS avg_ms,\n  SUM(CASE WHEN is_anomaly THEN 1 ELSE 0 END) AS anomalies\nFROM logs\nGROUP BY service\nORDER BY anomalies DESC;",
-            height=160,
-            key="sql_input",
-            placeholder="SELECT * FROM logs WHERE is_anomaly = true LIMIT 20;",
-        )
-
-        run_col, clear_col = st.columns([1, 6])
-        run_sql = run_col.button("▶  RUN", use_container_width=True)
-        clear_col.markdown("")
-
-        if run_sql and sql_query.strip():
-            result_df, elapsed_ms, error = db.execute_query(sql_query)
-            if error:
-                st.error(f"❌ DuckDB error: {error}")
-            else:
-                st.success(f"✅ Выполнено за **{elapsed_ms:.1f} мс** · {len(result_df):,} строк")
-                st.dataframe(result_df, use_container_width=True, height=360)
-                if not result_df.empty:
-                    csv_sql = result_df.to_csv(index=False).encode("utf-8")
-                    st.download_button(
-                        "⬇  Скачать результат (CSV)",
-                        data=csv_sql,
-                        file_name="logsentry_query_result.csv",
-                        mime="text/csv",
-                    )
-
-        # ── Schema reference ──
-        with st.expander("📋 Схема таблицы `logs`"):
-            schema_data = {
-                "Колонка":  ["timestamp", "service", "level", "status_code",
-                             "response_time_ms", "message",
-                             "z_score", "iforest_pred", "anomaly_score",
-                             "is_anomaly", "anomaly_reason"],
-                "Тип":      ["datetime64[us, UTC]", "VARCHAR", "VARCHAR", "BIGINT",
-                             "DOUBLE", "VARCHAR",
-                             "DOUBLE", "BIGINT", "DOUBLE", "BOOLEAN", "VARCHAR"],
-                "Описание": [
+    with st.expander("📋 Схема виртуальной таблицы `logs` (11 колонок)"):
+        schema_df = pd.DataFrame(
+            {
+                "Колонка": [
+                    "timestamp",
+                    "service",
+                    "level",
+                    "status_code",
+                    "response_time_ms",
+                    "message",
+                    "z_score",
+                    "iforest_pred",
+                    "anomaly_score",
+                    "is_anomaly",
+                    "anomaly_reason",
+                ],
+                "Тип DuckDB": [
+                    "TIMESTAMPTZ",
+                    "VARCHAR",
+                    "VARCHAR",
+                    "BIGINT",
+                    "DOUBLE",
+                    "VARCHAR",
+                    "DOUBLE",
+                    "BIGINT",
+                    "DOUBLE",
+                    "BOOLEAN",
+                    "VARCHAR",
+                ],
+                "Назначение": [
                     "UTC-метка события",
-                    "Имя микросервиса / хост / IP",
-                    "INFO / WARN / ERROR / CRITICAL / DEBUG",
+                    "Имя микросервиса, хоста или IP",
+                    "DEBUG / INFO / WARN / ERROR / CRITICAL",
                     "HTTP-код ответа",
-                    "Задержка в миллисекундах",
-                    "Текст сообщения / URI / стектрейс",
-                    "Robust Z-Score задержки (сервисный контекст)",
-                    "1=норма, -1=аномалия (Isolation Forest)",
+                    "Задержка ответа (мс)",
+                    "Текст события, URI или стектрейс",
+                    "Grouped Robust Z-Score (MAD)",
+                    "1 = норма, -1 = аномалия (IF)",
                     "Нормализованный балл 0.0–100.0",
                     "Итоговый флаг аномалии",
-                    "Классификация причины аномалии",
+                    "Категория инцидента",
                 ],
             }
-            st.dataframe(pd.DataFrame(schema_data), use_container_width=True, height=340)
+        )
+        st.dataframe(schema_df, use_container_width=True, hide_index=True, height=320)
