@@ -23,6 +23,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 
 SMOKE_MODULES: tuple[str, ...] = (
     "core.parser",
+    "core.mitre",
     "core.detector",
     "core.database",
     "core.evaluator",

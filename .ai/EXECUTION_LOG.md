@@ -191,3 +191,36 @@ git commit -m "chore(lint): pin ruff lint rules in pyproject.toml (S0-03)"
 git add core/mitre.py tests/test_mitre.py .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "feat(mitre): add MITRE ATT&CK threat mapping module and unit tests (S1-01)"
 ```
+
+### [2026-12-24 19:24] HYDROGEN — STEP_ID: S1-02
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `core/detector.py`
+  - `scripts/check_gate.py`
+  - `tests/test_detector.py`
+- **CHANGES:**
+  - В `core/detector.py` добавлены импорты `MITRE_NONE_PLACEHOLDER` и `get_mitre_mapping` из `core.mitre`; в `AnomalyDetector.detect()` (включая `if df.empty:`) и `_classify()` гарантированы строковые `object`-колонки `mitre_id`, `mitre_technique`, `mitre_tactic` (`"—"` для `Normal`/неаномальных строк).
+  - Маппинг реализован векторизованно через `.map(...)` по словарям, построенным по `pd.unique(df["anomaly_reason"])` (без построчного `.apply()`).
+  - В `AnomalyDetector.get_summary_metrics()` добавлен ключ `mitre_technique_counts: dict[str, int]` (формат `"{mitre_id} · {mitre_technique}"`, исключая `"—"`), все существующие ключи и типы сохранены; обновлены docstring модуля и `detect_anomalies`.
+  - В `scripts/check_gate.py` добавлен `"core.mitre"` в `SMOKE_MODULES`.
+  - В `tests/test_detector.py` без изменения существующих тестов добавлены 4 новых теста: пустой DataFrame, `brute_force_401`, `db_pool_leak_500`, `mitre_technique_counts`.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 24 passed, 2 warnings in 5.73s
+[PASS] smoke-import: verified (core.parser, core.mitre, core.detector, core.database, core.evaluator, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+
+### [2026-12-24 19:43] NEON — STEP_ID: S1-02
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (строго `core/detector.py`, `scripts/check_gate.py`, `tests/test_detector.py` + `.ai/PLAN.md`, `.ai/EXECUTION_LOG.md`), `git diff` (проверен построчно), тесты (существующие не тронуты, +4 новых теста, всего `24 passed`), Air-Gapped (ок), зависимости (не менялись), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 24 passed`, `[PASS] smoke-import` с `core.mitre`, exit 0).
+- **NOTES:** Маппинг `mitre_id`/`mitre_technique`/`mitre_tactic` выполнен оптимально — через `pd.unique` + векторизованный `.map(...).fillna("—").astype(object)`, корректно обработаны `df.empty` и неизвестные причины; `get_summary_metrics()` сохранил все старые ключи и добавил `mitre_technique_counts`. Статус `S1-02` переведён в `DONE`.
+- **NEXT_ACTION:** Зафиксировать шаг коммитом и запускать `S1-03` (`app.py`).
+```powershell
+git add core/detector.py scripts/check_gate.py tests/test_detector.py .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "feat(detector): enrich anomalies with vectorized MITRE ATT&CK metadata and metrics (S1-02)"
+```

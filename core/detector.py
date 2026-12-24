@@ -9,7 +9,7 @@ Two-level pipeline:
 
 Output columns appended to the DataFrame:
     ``z_score``, ``iforest_pred``, ``anomaly_score``, ``is_anomaly``,
-    ``anomaly_reason``.
+    ``anomaly_reason``, ``mitre_id``, ``mitre_technique``, ``mitre_tactic``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
+
+from core.mitre import MITRE_NONE_PLACEHOLDER, get_mitre_mapping
 
 # ---------------------------------------------------------------------------
 # Level → numeric weight
@@ -59,13 +61,27 @@ class AnomalyDetector:
 
         # Edge-case guards
         if df.empty:
-            for col in ("z_score", "iforest_pred", "anomaly_score", "is_anomaly", "anomaly_reason"):
+            for col in (
+                "z_score",
+                "iforest_pred",
+                "anomaly_score",
+                "is_anomaly",
+                "anomaly_reason",
+                "mitre_id",
+                "mitre_technique",
+                "mitre_tactic",
+            ):
                 if col == "is_anomaly":
                     df[col] = pd.Series(dtype="bool")
                 elif col == "iforest_pred":
                     df[col] = pd.Series(dtype="int64")
-                elif col == "anomaly_reason":
-                    df[col] = pd.Series(dtype="str")
+                elif col in (
+                    "anomaly_reason",
+                    "mitre_id",
+                    "mitre_technique",
+                    "mitre_tactic",
+                ):
+                    df[col] = pd.Series(dtype="object")
                 else:
                     df[col] = pd.Series(dtype="float64")
             return df
@@ -239,6 +255,31 @@ class AnomalyDetector:
         # Ensure object dtype even on Pandas 3.x which prefers StringDtype
         df["anomaly_reason"] = df["anomaly_reason"].astype(object)
 
+        unique_reasons = pd.unique(df["anomaly_reason"])
+        id_map: dict[Any, str] = {}
+        name_map: dict[Any, str] = {}
+        tactic_map: dict[Any, str] = {}
+        for reason in unique_reasons:
+            technique = get_mitre_mapping(str(reason))
+            if technique is None:
+                id_map[reason] = MITRE_NONE_PLACEHOLDER
+                name_map[reason] = MITRE_NONE_PLACEHOLDER
+                tactic_map[reason] = MITRE_NONE_PLACEHOLDER
+            else:
+                id_map[reason] = technique.technique_id
+                name_map[reason] = technique.technique_name
+                tactic_map[reason] = technique.tactic
+
+        df["mitre_id"] = (
+            df["anomaly_reason"].map(id_map).fillna(MITRE_NONE_PLACEHOLDER).astype(object)
+        )
+        df["mitre_technique"] = (
+            df["anomaly_reason"].map(name_map).fillna(MITRE_NONE_PLACEHOLDER).astype(object)
+        )
+        df["mitre_tactic"] = (
+            df["anomaly_reason"].map(tactic_map).fillna(MITRE_NONE_PLACEHOLDER).astype(object)
+        )
+
         return df
 
     # ------------------------------------------------------------------
@@ -258,6 +299,7 @@ class AnomalyDetector:
         error_rate_pct : float    (status_code >= 400)
         top_anomaly_services : list[str]
         anomaly_reason_counts : dict[str, int]
+        mitre_technique_counts : dict[str, int]
         """
         if df.empty:
             return {
@@ -269,15 +311,17 @@ class AnomalyDetector:
                 "error_rate_pct": 0.0,
                 "top_anomaly_services": [],
                 "anomaly_reason_counts": {},
+                "mitre_technique_counts": {},
             }
 
         total = len(df)
         has_anomaly = "is_anomaly" in df.columns
 
         if has_anomaly:
-            anomaly_count = int(df["is_anomaly"].sum())
+            anomaly_df = df[df["is_anomaly"]]
+            anomaly_count = len(anomaly_df)
             top_services = (
-                df[df["is_anomaly"]]
+                anomaly_df
                 .groupby("service")
                 .size()
                 .sort_values(ascending=False)
@@ -285,14 +329,34 @@ class AnomalyDetector:
                 .index.tolist()
             )
             reason_counts = (
-                df[df["is_anomaly"]]["anomaly_reason"]
+                anomaly_df["anomaly_reason"]
                 .value_counts()
                 .to_dict()
             )
+            if (
+                "mitre_id" in anomaly_df.columns
+                and "mitre_technique" in anomaly_df.columns
+            ):
+                valid_mitre = anomaly_df[
+                    (anomaly_df["mitre_id"] != MITRE_NONE_PLACEHOLDER)
+                    & (anomaly_df["mitre_technique"] != MITRE_NONE_PLACEHOLDER)
+                ]
+                mitre_labels = (
+                    valid_mitre["mitre_id"].astype(str)
+                    + " · "
+                    + valid_mitre["mitre_technique"].astype(str)
+                )
+                mitre_technique_counts = {
+                    str(k): int(v)
+                    for k, v in mitre_labels.value_counts().to_dict().items()
+                }
+            else:
+                mitre_technique_counts = {}
         else:
             anomaly_count = 0
             top_services = []
             reason_counts = {}
+            mitre_technique_counts = {}
 
         rt = df["response_time_ms"]
         error_count = int((df["status_code"] >= 400).sum())
@@ -306,6 +370,7 @@ class AnomalyDetector:
             "error_rate_pct": round(error_count / total * 100, 2) if total else 0.0,
             "top_anomaly_services": top_services,
             "anomaly_reason_counts": {str(k): int(v) for k, v in reason_counts.items()},
+            "mitre_technique_counts": mitre_technique_counts,
         }
 
 
@@ -322,7 +387,8 @@ def detect_anomalies(
     """Detect anomalies in a LogSentry DataFrame.
 
     Returns a copy enriched with ``z_score``, ``iforest_pred``,
-    ``anomaly_score``, ``is_anomaly``, and ``anomaly_reason``.
+    ``anomaly_score``, ``is_anomaly``, ``anomaly_reason``, ``mitre_id``,
+    ``mitre_technique``, and ``mitre_tactic``.
     """
     det = AnomalyDetector(z_threshold=z_threshold, contamination=contamination)
     return det.detect(df)

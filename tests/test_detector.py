@@ -1,9 +1,11 @@
 """Unit tests for core.detector, generator ground truth, and core.evaluator."""
 
 import numpy as np
+import pandas as pd
 
 from core.detector import AnomalyDetector, detect_anomalies
 from core.evaluator import evaluate_detector
+from core.mitre import MITRE_NONE_PLACEHOLDER
 from core.parser import CANONICAL_COLUMNS
 from generator.log_generator import generate_logs_with_ground_truth
 
@@ -85,3 +87,69 @@ def test_zero_variance_edge_case() -> None:
     enriched = AnomalyDetector().detect(df)
     assert not np.isnan(enriched["z_score"]).any()
     assert not np.isnan(enriched["anomaly_score"]).any()
+
+
+def test_empty_dataframe_has_all_output_columns() -> None:
+    empty_df = pd.DataFrame(columns=CANONICAL_COLUMNS)
+    enriched = AnomalyDetector().detect(empty_df)
+    expected_output_cols = [
+        "z_score",
+        "iforest_pred",
+        "anomaly_score",
+        "is_anomaly",
+        "anomaly_reason",
+        "mitre_id",
+        "mitre_technique",
+        "mitre_tactic",
+    ]
+    for col in expected_output_cols:
+        assert col in enriched.columns
+    for col in ("mitre_id", "mitre_technique", "mitre_tactic"):
+        assert enriched[col].dtype == object
+
+
+def test_mitre_enrichment_brute_force_401() -> None:
+    df, _ = generate_logs_with_ground_truth(
+        num_records=400, scenario="brute_force_401", seed=42
+    )
+    enriched = detect_anomalies(df, z_threshold=3.0, contamination=0.20)
+    anomalies = enriched[enriched["is_anomaly"]]
+    auth_anomalies = anomalies[anomalies["status_code"].isin([401, 403])]
+    assert not auth_anomalies.empty
+    assert (auth_anomalies["mitre_id"] == "T1110").all()
+    assert (auth_anomalies["mitre_tactic"] == "Credential Access").all()
+
+    normal_rows = enriched[~enriched["is_anomaly"]]
+    assert not normal_rows.empty
+    for col in ("mitre_id", "mitre_technique", "mitre_tactic"):
+        assert (normal_rows[col] == MITRE_NONE_PLACEHOLDER).all()
+
+
+def test_mitre_enrichment_db_pool_leak_500() -> None:
+    df, _ = generate_logs_with_ground_truth(
+        num_records=400, scenario="db_pool_leak_500", seed=42
+    )
+    enriched = detect_anomalies(df, z_threshold=3.0, contamination=0.05)
+    anomalies = enriched[enriched["is_anomaly"]]
+    db_5xx = anomalies[anomalies["status_code"] >= 500]
+    assert not db_5xx.empty
+    assert db_5xx["mitre_id"].isin(["T1499.003", "T1499.004"]).all()
+    assert (db_5xx["mitre_tactic"] == "Impact").all()
+
+
+def test_summary_metrics_mitre_technique_counts() -> None:
+    detector = AnomalyDetector(z_threshold=3.0, contamination=0.20)
+    empty_metrics = detector.get_summary_metrics(pd.DataFrame(columns=CANONICAL_COLUMNS))
+    assert empty_metrics["mitre_technique_counts"] == {}
+
+    df, _ = generate_logs_with_ground_truth(
+        num_records=400, scenario="brute_force_401", seed=42
+    )
+    enriched = detector.detect(df)
+    metrics = detector.get_summary_metrics(enriched)
+    counts = metrics["mitre_technique_counts"]
+    assert isinstance(counts, dict)
+    assert len(counts) > 0
+    assert any(k.startswith("T1110 · ") for k in counts)
+    assert all(not k.startswith(MITRE_NONE_PLACEHOLDER) for k in counts)
+    assert all(isinstance(v, int) and v > 0 for v in counts.values())

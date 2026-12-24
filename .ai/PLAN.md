@@ -173,7 +173,7 @@
 ---
 
 ### STEP_ID: S1-02 — Обогащение DataFrame полями MITRE ATT&CK в `core/detector.py` и smoke-check
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S1-01)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `core/detector.py`
   - `scripts/check_gate.py`
