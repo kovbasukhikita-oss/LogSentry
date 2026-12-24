@@ -1,0 +1,40 @@
+# =====================================================================
+# LogSentry — .dockerignore
+# =====================================================================
+
+# --- Multi-agent & AI workspace metadata ---
+.ai/
+.agent/
+
+# --- Git & CI ---
+.git/
+.github/
+.gitignore
+
+# --- Python caches & virtual environments ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- IDE & OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Local docs, scripts & archives ---
+docs/
+tests/
+scripts/
+START_LOGSENTRY.bat
+*.zip
+*.log
+*.duckdb
+*.db
