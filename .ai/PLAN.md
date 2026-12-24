@@ -258,3 +258,38 @@
   - Изменены/созданы только `core/evaluator.py`, `scripts/benchmark.py`, `tests/test_benchmark.py`.
   - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest`, `[PASS] smoke-import`).
   - `python scripts/benchmark.py --records 100000 --seed 42` завершается с кодом 0 и выводит готовую Markdown-таблицу с метриками, временем парсинга/детекции и пиковым ОЗУ.
+
+---
+
+## Закрытие Спринта 1 — Документация и чистка контекста
+
+### STEP_ID: D1-01 — Обновление `README.md` (MITRE ATT&CK, 100k бенчмарк, сравнение с ELK/Splunk) и архивация журнала
+- **STATUS:** DONE
+- **ALLOWED_FILES:**
+  - `README.md`
+  - `.ai/ARCHIVE_LOG.md`
+  - `.ai/EXECUTION_LOG.md`
+- **SPEC:**
+  - **1. Обновление `README.md` (в едином английском стиле существующего README, без битых якорей и без правок кода):**
+    - Обновить **Table of Contents**, добавив ссылки на новые/обновлённые разделы (MITRE ATT&CK Threat Mapping, Comparison: LogSentry vs ELK Stack vs Splunk).
+    - **Раздел MITRE ATT&CK Threat Mapping:** добавить таблицу маппинга всех 5 классов угроз из `core/mitre.py` (`T1110` — Brute Force / Credential Access; `T1499.003` — Application Exhaustion Flood / Impact; `T1499.004` — Application or System Exploitation / Impact; `T1499` — Endpoint Denial of Service / Impact; `T1190` — Exploit Public-Facing Application / Initial Access), упомянуть интеграцию в Detected Anomaly Feed, таблицу MITRE ATT&CK Coverage и SRE Runbooks (`#AUTH-01`, `#DB-01`). Также обновить таблицу обогащённых колонок в `Detection Model Details` (добавить `mitre_id`, `mitre_technique`, `mitre_tactic` — итого 8 колонок после детекции) и `Project Structure` (`core/mitre.py`, `scripts/benchmark.py`, `tests/test_mitre.py`, `tests/test_benchmark.py`).
+    - **Раздел ML Benchmark (Baseline vs Hybrid):** заменить прежнюю таблицу (1 000 строк) на актуальную Markdown-таблицу реального прогона на **100 000 строк** (`seed=42`, `z_threshold=3.0`, `contamination=0.15`, `attack_ratio=0.15`):
+      - `brute_force_401`: Baseline F1 `0.0000` vs Hybrid F1 `0.9457` (Precision `0.8970`, Recall `1.0000`), Parse `57.4 ms`, Detect `5004.7 ms`, Peak RAM `39.11 MB`;
+      - `db_pool_leak_500`: Baseline F1 `0.9683` vs Hybrid F1 `0.9521` (Precision `0.9086`, Recall `1.0000`), Parse `57.3 ms`, Detect `5080.8 ms`, Peak RAM `40.57 MB`;
+      - `mixed_storm`: Baseline F1 `0.6341` vs Hybrid F1 `0.9604` (Precision `0.9279`, Recall `0.9953`), Parse `55.6 ms`, Detect `4936.2 ms`, Peak RAM `38.88 MB`.
+      - Указать точную команду воспроизведения: `python scripts/benchmark.py` (с параметрами по умолчанию `--records 100000 --seed 42`, плюс пример `--output` / `--json`).
+      - Добавить честную сноску: `Parse (ms)`, `Detect (ms)` и `Peak RAM (MB)` отражают полный прогон пайплайна (`parse_logs` + `AnomalyDetector.detect`), из которого извлекаются прогнозы обеих моделей; `Peak RAM (MB)` — пик Python-аллокаций по `tracemalloc`.
+      - Обновить **Engineering Takeaway**: подчеркнуть выигрыш **`+0.3263` F1** на `mixed_storm` (`0.6341` → `0.9604`), детекцию `brute_force_401` (`F1 = 0.9457` против `0.0000` у baseline) и низкое потребление памяти (`~39–41 MB` peak Python RAM при ~5 s на 100 000 событий).
+    - **Честная таблица сравнения `LogSentry vs ELK Stack vs Splunk`:**
+      - Явно признать превосходство ELK Stack и Splunk в горизонтальном масштабировании, кластеризации, распределённой индексации/хранении терабайтов и enterprise-экосистеме SIEM.
+      - Чётко показать сильные стороны LogSentry: строгая Air-Gapped автономность (0 байт наружу), `$0` лицензий (MIT, без платных подписок и ограничений по объёму/суткам), запуск за 1 команду (`docker-compose up --build` или `START_LOGSENTRY.bat`), встроенный гибридный ML + MITRE ATT&CK + DuckDB SQL без JVM/кластерного администрирования, минимальный footprint (~40 MB RAM на 100k событий).
+  - **2. Архивация журнала выполнения (`.ai/EXECUTION_LOG.md` → `.ai/ARCHIVE_LOG.md`):**
+    - Создать `.ai/ARCHIVE_LOG.md` с кратким заголовком архива (Шаг 0 `S0-01`–`S0-03` и Спринт 1 `S1-01`–`S1-04`) и перенести туда дословно все закрытые записи из `.ai/EXECUTION_LOG.md` без потери данных.
+    - Очистить `.ai/EXECUTION_LOG.md`, оставив заголовок, форматы записей Hydrogen/Neon и раздел `## Записи спринта`, после чего дописать в конец `.ai/EXECUTION_LOG.md` запись о выполнении `D1-01` (`READY_FOR_REVIEW`).
+  - Код приложения, тесты и `requirements.txt` не трогать.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменены/созданы только `README.md`, `.ai/ARCHIVE_LOG.md`, `.ai/EXECUTION_LOG.md` (плюс статус в `.ai/PLAN.md`).
+  - В `README.md` присутствуют: раздел MITRE ATT&CK (5 техник), точная таблица бенчмарка на 100 000 строк (`seed=42`) с командой `python scripts/benchmark.py`, честной сноской и разбором, а также сбалансированная таблица сравнения LogSentry vs ELK Stack vs Splunk.
+  - Все прошлые записи Шага 0 и Спринта 1 целиком сохранены в `.ai/ARCHIVE_LOG.md`, а `.ai/EXECUTION_LOG.md` очищен под Спринт 2 (содержит только шаблон и текущую запись `D1-01`).
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest: 30 passed`, `[PASS] smoke-import`).
