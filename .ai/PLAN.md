@@ -305,7 +305,7 @@
 ---
 
 ### STEP_ID: M2-01 — Оптимизация ML-ядра (`core/detector.py`)
-- **STATUS:** PENDING
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `core/detector.py`
   - `tests/test_detector.py`

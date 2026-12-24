@@ -5,7 +5,7 @@ import pandas as pd
 
 from core.detector import AnomalyDetector, detect_anomalies
 from core.evaluator import evaluate_detector
-from core.mitre import MITRE_NONE_PLACEHOLDER
+from core.mitre import MITRE_NONE_PLACEHOLDER, get_mitre_mapping
 from core.parser import CANONICAL_COLUMNS
 from generator.log_generator import generate_logs_with_ground_truth
 
@@ -153,3 +153,96 @@ def test_summary_metrics_mitre_technique_counts() -> None:
     assert any(k.startswith("T1110 · ") for k in counts)
     assert all(not k.startswith(MITRE_NONE_PLACEHOLDER) for k in counts)
     assert all(isinstance(v, int) and v > 0 for v in counts.values())
+
+
+def test_detector_classification_and_mitre_lut_consistency() -> None:
+    for scen in ("mixed_storm", "brute_force_401", "db_pool_leak_500"):
+        raw_df, _ = generate_logs_with_ground_truth(
+            num_records=300, scenario=scen, seed=42
+        )
+        enriched = detect_anomalies(raw_df, z_threshold=3.0, contamination=0.15)
+        assert "z_score" not in raw_df.columns
+        assert len(enriched) == 300
+
+        for col in ("anomaly_reason", "mitre_id", "mitre_technique", "mitre_tactic"):
+            assert enriched[col].dtype == object
+
+        assert set(enriched["iforest_pred"].unique()).issubset({-1, 1})
+        assert ((enriched["anomaly_score"] >= 0.0) & (enriched["anomaly_score"] <= 100.0)).all()
+
+        for is_anom, reason, m_id, m_name, m_tactic in zip(
+            enriched["is_anomaly"],
+            enriched["anomaly_reason"],
+            enriched["mitre_id"],
+            enriched["mitre_technique"],
+            enriched["mitre_tactic"],
+            strict=True,
+        ):
+            if not is_anom:
+                assert reason == "Normal"
+                assert (m_id, m_name, m_tactic) == (
+                    MITRE_NONE_PLACEHOLDER,
+                    MITRE_NONE_PLACEHOLDER,
+                    MITRE_NONE_PLACEHOLDER,
+                )
+            else:
+                assert reason != "Normal"
+                tech = get_mitre_mapping(reason)
+                assert tech is not None
+                assert (m_id, m_name, m_tactic) == (
+                    tech.technique_id,
+                    tech.technique_name,
+                    tech.tactic,
+                )
+
+
+def test_detector_boundary_sizes_and_constant_latency() -> None:
+    detector = AnomalyDetector(z_threshold=3.0, contamination=0.15)
+
+    for size in (0, 1, 9):
+        if size == 0:
+            df = pd.DataFrame(columns=CANONICAL_COLUMNS)
+        else:
+            base, _ = generate_logs_with_ground_truth(
+                num_records=20, scenario="mixed_storm", seed=42
+            )
+            df = base.iloc[:size].copy()
+
+        out = detector.detect(df)
+        assert len(out) == size
+        if size > 0:
+            assert (out["iforest_pred"] == 1).all()
+            assert (out["anomaly_score"] == 0.0).all()
+            assert not np.isnan(out["z_score"]).any()
+        for col in ("anomaly_reason", "mitre_id", "mitre_technique", "mitre_tactic"):
+            assert out[col].dtype == object
+
+    # Constant non-zero latency + zero-MAD with non-zero std fallback + single-row service
+    const_df, _ = generate_logs_with_ground_truth(
+        num_records=40, scenario="normal", seed=11
+    )
+    const_df["response_time_ms"] = 42.0
+    const_df.loc[const_df.index[0], "service"] = "singleton-svc"
+    const_df.loc[const_df.index[1], "response_time_ms"] = 250.0
+    out_const = detector.detect(const_df)
+    assert not np.isnan(out_const["z_score"]).any()
+    assert not np.isinf(out_const["z_score"]).any()
+    assert out_const.loc[const_df.index[0], "z_score"] == 0.0
+    assert out_const.loc[const_df.index[1], "z_score"] > 0.0
+
+
+def test_rolling_cumsum_matches_pandas_reference() -> None:
+    df, _ = generate_logs_with_ground_truth(
+        num_records=250, scenario="mixed_storm", seed=42
+    )
+    for size in (1, 9, 10, 250):
+        sub = df.iloc[:size]
+        ac, ar = AnomalyDetector._rolling_auth_stats(sub)
+        er = AnomalyDetector._rolling_error_rate(sub)
+
+        auth_ref = pd.Series(sub["status_code"].isin([401, 403]).astype("float64"))
+        err_ref = pd.Series((sub["status_code"] >= 400).astype("float64"))
+
+        np.testing.assert_allclose(ac, auth_ref.rolling(10, min_periods=1).sum().to_numpy(), atol=1e-6)
+        np.testing.assert_allclose(ar, auth_ref.rolling(10, min_periods=1).mean().to_numpy(), atol=1e-6)
+        np.testing.assert_allclose(er, err_ref.rolling(10, min_periods=1).mean().to_numpy(), atol=1e-6)
