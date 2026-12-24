@@ -293,3 +293,171 @@
   - В `README.md` присутствуют: раздел MITRE ATT&CK (5 техник), точная таблица бенчмарка на 100 000 строк (`seed=42`) с командой `python scripts/benchmark.py`, честной сноской и разбором, а также сбалансированная таблица сравнения LogSentry vs ELK Stack vs Splunk.
   - Все прошлые записи Шага 0 и Спринта 1 целиком сохранены в `.ai/ARCHIVE_LOG.md`, а `.ai/EXECUTION_LOG.md` очищен под Спринт 2 (содержит только шаблон и текущую запись `D1-01`).
   - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest: 30 passed`, `[PASS] smoke-import`).
+
+---
+
+## СПРИНТ 2 — LogSentry v2.0 (Автономный программный комплекс)
+
+**Режим исполнения Спринта 2 (Claude):** лимит «1–3 файла / 150 строк» снят — работа разбита на 4 архитектурно цельных этапа (`M2-01`..`M2-04`). Все жёсткие инварианты сохраняются: строгие границы `ALLOWED_FILES`, запрет ослабления/удаления тестов, строгий Air-Gapped по умолчанию, `GATE_CMD = python scripts/check_gate.py` (exit 0) и отчёт в `.ai/EXECUTION_LOG.md`.
+
+**Архитектурное решение по Drain:** реализуем собственный легковесный pure-Python модуль `core/drain.py` (классический алгоритм Drain с префиксным деревом фиксированной глубины и предмаскированием) без установки `drain3` — это сохраняет нулевой рост `requirements.txt`, строгую Air-Gapped переносимость (Windows/Linux/Docker, Python 3.11–3.14) и полный контроль над кэшированием на 100k+ строках.
+
+---
+
+### STEP_ID: M2-01 — Оптимизация ML-ядра (`core/detector.py`)
+- **STATUS:** PENDING
+- **ALLOWED_FILES:**
+  - `core/detector.py`
+  - `tests/test_detector.py`
+- **SPEC:**
+  - **Диагностика узких мест (подтверждено профилированием 100k строк, v1 = ~5000 ms под `tracemalloc` / ~2780 ms без него):**
+    1. Двойной скоринг в `_isolation_forest`: вызываются и `iso.predict(features)`, и `iso.decision_function(features)`, хотя `predict` эквивалентен `np.where(raw_scores < 0, -1, 1)`.
+    2. `IsolationForest(..., n_estimators=200, n_jobs=-1)` создаёт оверхед пула потоков и прогоняет `fit()` на всех 100k строках в `float64` (вместо `float32`).
+    3. `_classify()` (~777 ms) повторно считает `_rolling_auth_stats(df)` и делает 3 отдельных `Series.map()` по 100k object-строкам вместо индексного маппинга через предсобранные numpy-таблицы классов `0..5`.
+    4. `_rolling_error_rate` / `_rolling_auth_stats` используют `pd.Series.rolling(10)` вместо векторизованного `np.cumsum` (O(n) без pandas-обёрток).
+  - **Требуемые оптимизации в `core/detector.py`:**
+    - Исключить двойной вызов скоринга: считать `raw_scores = iso.decision_function(features)` один раз, а `preds = np.where(raw_scores < 0.0, -1, 1).astype(np.int64)`.
+    - Передавать матрицу признаков в `np.float32` (сокращает ОЗУ вдвое и убирает скрытое приведение внутри sklearn).
+    - Использовать `n_jobs=1` (проверено: быстрее и экономичнее по RAM при `max_samples=64`), оптимизировать число деревьев и/или детерминированную подвыборку для `fit()` при `n > 10_000` (фиксированный `np.random.default_rng(42)`), при этом скоринг `decision_function()` всегда выполняется на всех `n` строках.
+    - Вычислять `rolling_auth_count`, `rolling_auth_rate` и `rolling_error_rate` векторизованно через `np.cumsum` один раз за вызов `detect()` и передавать `rolling_auth_count` в `_classify()` без повторного расчёта.
+    - В `_classify()` классифицировать строки целочисленными кодами `0..5` через numpy-маски и заполнять `anomaly_reason`, `mitre_id`, `mitre_technique`, `mitre_tactic` прямым индексированием предсобранных массивов (`_REASON_LUT[codes]`, `_MITRE_ID_LUT[codes]`, `_MITRE_NAME_LUT[codes]`, `_MITRE_TACTIC_LUT[codes]`), сохраняя `object` dtype и 100% совместимость значений.
+    - В `_compute_z_scores()` оптимизировать группировку по `service` через `pd.factorize` / предвычисленные индексы (избежать многократного сканирования строкового массива), сохранив математику MAD/mean-std fallback и односторонность `max(0.0, z)`.
+    - Не менять сигнатуры публичных методов (`AnomalyDetector`, `detect`, `get_summary_metrics`, `detect_anomalies`, `evaluate_detector`) и имена 8 выходных колонок.
+  - **Тесты (`tests/test_detector.py`):**
+    - Не менять и не ослаблять существующие тесты.
+    - Добавить регрессионный тест производительности/корректности: эквивалентность классификации и MITRE-колонок на `mixed_storm`, `brute_force_401`, `db_pool_leak_500`, а также граничные случаи (`n=0`, `n=1`, `n=9`, константная задержка).
+  - **Обязательный контрольный прогон:** зафиксировать в `.ai/EXECUTION_LOG.md` результаты **ДО** (база из README v1: `brute_force_401` F1 `0.9457` / `5004.7 ms`, `db_pool_leak_500` F1 `0.9521` / `5080.8 ms`, `mixed_storm` F1 `0.9604` / `4936.2 ms`, RAM `38.88–40.57 MB`) и **ПОСЛЕ** запуска `python scripts/benchmark.py --records 100000 --seed 42`.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменены только `core/detector.py` и `tests/test_detector.py`.
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest`, `[PASS] smoke-import`).
+  - На прогоне `python scripts/benchmark.py --records 100000 --seed 42`:
+    - `detect_time_ms` ускорен минимум в **2x** (ориентир `< 2000 ms` против `~5000 ms` в v1);
+    - F1-score `Hybrid LogSentry` **не ниже** базовых значений v1: `brute_force_401 >= 0.9457`, `db_pool_leak_500 >= 0.9521`, `mixed_storm >= 0.9604`;
+    - `peak_memory_mb` не выше базы v1 (`<= 42 MB`, желательно снижение).
+
+---
+
+### STEP_ID: M2-02 — Универсальный парсер шаблонов (Drain-модуль `core/drain.py` + `core/parser.py` + `core/database.py`)
+- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по M2-01)
+- **ALLOWED_FILES:**
+  - `core/drain.py`
+  - `core/parser.py`
+  - `core/database.py`
+  - `scripts/check_gate.py`
+  - `tests/test_drain.py`
+  - `tests/test_parser.py`
+  - `tests/test_database.py`
+- **SPEC:**
+  - **Новый модуль `core/drain.py` (только stdlib: `dataclasses`, `re`, `collections.abc`):**
+    - `@dataclass(frozen=True) class LogTemplate`: поля `template_id: str` (формат `TPL-0001`), `pattern: str`, `count: int`.
+    - Класс `DrainParser(depth: int = 4, sim_threshold: float = 0.5, max_children: int = 100, max_clusters: int = 2000)`:
+      - Предмаскирование переменных токенов (компилированные regex): IPv4 → `<IP>`, UUID → `<UUID>`, ISO/log timestamps → `<TS>`, hex-идентификаторы (`0x...`, `txn_...`, длинные hex) → `<HEX>`, числа/длительности (`1420ms`, `502`, `4821`) → `<NUM>`, пути с параметрами/URL query values → нормализация значений.
+      - Префиксное дерево фиксированной глубины (корень по числу токенов `len(tokens)` → ветвление по первым `depth - 2` токенам с заменой масок на `<*>` → листья-кластеры).
+      - Поиск лучшего кластера по доле совпадающих позиционных токенов (`>= sim_threshold`) и слияние различающихся токенов в `<*>`.
+      - Методы:
+        - `add_message(message: str) -> tuple[str, str]` — возвращает `(template_id, pattern)`.
+        - `extract_templates(messages: Sequence[str]) -> tuple[list[str], list[str]]` — **обязательная дедупликация по уникальным сообщениям** (парсит каждое уникальное сырое сообщение ровно 1 раз и мапит результат обратно на весь вектор, чтобы 100k строк обрабатывались за десятки мс).
+        - `get_templates(top_n: int | None = None) -> list[LogTemplate]` — список шаблонов, отсортированный по `count DESC`, `template_id ASC`.
+    - Удобная функция `extract_log_templates(messages: Sequence[str], ...) -> tuple[list[str], list[str], list[LogTemplate]]`.
+  - **Интеграция в `core/parser.py`:**
+    - `CANONICAL_COLUMNS` остаётся неизменным (6 базовых колонок — сохраняем контракт Schema Lock и анти-утечку в `evaluator.py`).
+    - Добавить в `LogParser.parse(data, filename=None, *, extract_templates: bool = True)` и `parse_logs(..., extract_templates: bool = True)` извлечение шаблонов через `DrainParser` (по `df["message"]`, включая пустой `DataFrame` и неструктурированные логи, попавшие в heuristic fallback) с добавлением строковых `object`-колонок `template_id` и `log_template`.
+    - В `LogParser.empty_dataframe()` гарантировать наличие базовых 6 колонок (не ломая `test_empty_dataframe_schema`); при `parse(empty)` добавлять `template_id` и `log_template` (пустые `object`-серии).
+    - Обеспечить минимальный оверхед на 100k строк (благодаря дедупликации по `pd.unique(df["message"])`, `parse_time_ms` должен оставаться `< 300 ms`).
+  - **Интеграция в `core/database.py`:**
+    - Добавить 5-й пресет в `PRESET_QUERIES`: `"Top Log Templates (Drain)"` — агрегация `template_id`, `log_template`, `COUNT(*) AS hits`, `COUNT(*) FILTER (WHERE is_anomaly) AS anomalies` с `GROUP BY template_id, log_template ORDER BY hits DESC LIMIT 25`.
+    - Убедиться, что существующие 4 пресета не изменены и все 5 работают на DataFrame из `detect_anomalies(parse_logs(...))`.
+  - **Smoke-check (`scripts/check_gate.py`):** добавить `"core.drain"` в `SMOKE_MODULES`.
+  - **Тесты (`tests/test_drain.py`, `tests/test_parser.py`, `tests/test_database.py`):**
+    - `tests/test_drain.py`: схлопывание вариативных логов (разные IP, user IDs, hex-токены, числа) в один `template_id`/`log_template`, разделение структурно разных форматов, детерминированность ID, пустые строки, лимит `max_clusters`, работа `extract_templates` с дубликатами.
+    - `tests/test_parser.py`: проверка, что неструктурированный/незнакомый формат логов получает корректные `template_id` и `log_template` через `parse_logs()`, а существующие тесты не ослаблены.
+    - `tests/test_database.py`: обновить/дополнить тест так, чтобы `PRESET_QUERIES` проверялись на `detect_anomalies(parse_logs(generate_logs(...)))`, подтверждая работу нового пресета `"Top Log Templates (Drain)"` без ослабления старых проверок.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменены/созданы только файлы из `ALLOWED_FILES`.
+  - `requirements.txt` не изменён (0 новых внешних зависимостей).
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest`, `[PASS] smoke-import` включая `core.drain`).
+
+---
+
+### STEP_ID: M2-03 — Потоковый мониторинг (`core/stream.py`, `scripts/watch_agent.py`) и безопасное реагирование (`core/responder.py`)
+- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по M2-02)
+- **ALLOWED_FILES:**
+  - `core/stream.py`
+  - `core/responder.py`
+  - `scripts/watch_agent.py`
+  - `scripts/check_gate.py`
+  - `tests/test_stream_responder.py`
+- **SPEC:**
+  - **Модуль потокового чтения и оконной детекции `core/stream.py`:**
+    - `@dataclass(frozen=True) class StreamAlert`: поля `timestamp: str`, `service: str`, `status_code: int`, `response_time_ms: float`, `anomaly_score: float`, `anomaly_reason: str`, `mitre_id: str`, `mitre_technique: str`, `mitre_tactic: str`, `template_id: str`, `message: str`.
+    - Класс `FileTailer(path: Path, from_end: bool = False, encoding: str = "utf-8")`:
+      - Инкрементальное чтение растущего файла с сохранением байтового смещения (`offset`).
+      - Кроссплатформенная обработка ротации/усечения файла (`file_size < offset` → сброс `offset = 0`), отсутствующего файла (не падает, возвращает `[]`), неполных строк без завершающего `\n` (буферизует хвост до завершения строки).
+      - Метод `read_lines(max_lines: int = 1000) -> list[str]`.
+    - Класс `StreamWindowProcessor(window_size: int = 2000, z_threshold: float = 3.0, contamination: float = 0.15)`:
+      - Поддерживает ограниченный по памяти скользящий буфер последних `window_size` канонических событий (O(window) RAM, без утечек при длительной работе).
+      - Метод `process_lines(lines: Sequence[str], filename: str | None = None) -> list[StreamAlert]`: парсит только новый батч через `parse_logs()`, объединяет с окном-бейзлайном, запускает `AnomalyDetector.detect()` и возвращает алерты **только по новым строкам батча** (без дублирования старых событий из окна).
+  - **Модуль безопасного реагирования и уведомлений `core/responder.py`:**
+    - `@dataclass(frozen=True) class ResponseAction`: поля `timestamp: str`, `runbook_id: str`, `mitre_id: str`, `target: str`, `command: str`, `dry_run: bool`, `status: str` (`"DRY_RUN_LOGGED"` | `"SKIPPED"`).
+    - Класс `SafeResponder(dry_run: bool = True, audit_log_path: Path | None = None)`:
+      - По умолчанию жёстко `dry_run=True` (никогда не вызывает `subprocess` / системные команды; даже при передаче `dry_run=False` без явного `allow_live_execution=True` выбрасывает `PermissionError` — защита от случайной блокировки хоста).
+      - Метод `plan_actions(alerts: Sequence[StreamAlert]) -> list[ResponseAction]`:
+        - Для `T1110` (`#AUTH-01`): извлекает валидные IPv4 из сообщений, дедуплицирует и генерирует команды вида `deny <ip>; # nginx -s reload (DRY-RUN)`.
+        - Для `T1499.003` / `T1499.004` / `T1499` (`#DB-01`): генерирует диагностическую/защитную команду по затронутому сервису (с валидацией имени сервиса по `^[A-Za-z0-9_.-]+$`, защита от command injection).
+        - Для `T1190`: генерирует команду аудита подозрительного паттерна.
+      - При заданном `audit_log_path` дописывает действия в JSONL (UTF-8).
+    - Класс `WebhookNotifier(webhook_url: str | None = None, enabled: bool = False, timeout_sec: float = 5.0)`:
+      - **Строгий Air-Gapped по умолчанию:** `enabled=False`. При `enabled=False` или пустом `webhook_url` гарантированно не совершает никаких сетевых вызовов и возвращает `{"sent": False, "reason": "disabled"}`.
+      - При `enabled=True` валидирует схему URL (допустимы строго `http://` и `https://`, иначе `ValueError`), отправляет JSON-полезную нагрузку через stdlib `urllib.request.urlopen(..., timeout=timeout_sec)` с перехватом `(urllib.error.URLError, TimeoutError, OSError)` — сбой сети не роняет агента.
+  - **CLI-агент `scripts/watch_agent.py`:**
+    - Только stdlib + `core.stream`, `core.responder`. UTF-8 `reconfigure`.
+    - Аргументы: `--file` (обязательный путь к логу), `--poll-interval` (float, default `1.0`), `--batch-size` (int, default `500`), `--window-size` (int, default `2000`), `--z-threshold` (`3.0`), `--contamination` (`0.15`), `--from-end` (flag), `--state-output` (`Path | None`, атомарная запись JSON-снимка состояния через temp-файл + `os.replace` для безопасного чтения из `app.py`), `--audit-log` (`Path | None`), `--webhook-url` (`str | None`), `--enable-webhook` (flag, default `False`), `--once` (обработать доступные строки и выйти с кодом 0), `--max-iterations` (`int | None`).
+    - Корректное завершение по `KeyboardInterrupt` с сохранением последнего снимка состояния.
+  - **Smoke-check (`scripts/check_gate.py`):** добавить `"core.stream"` и `"core.responder"` в `SMOKE_MODULES`.
+  - **Тесты (`tests/test_stream_responder.py`):**
+    - `FileTailer`: дозапись новых строк, неполная строка без `\n`, усечение/ротация файла, отсутствующий файл.
+    - `StreamWindowProcessor`: обработка последовательных батчей, отсутствие дублей алертов из старого окна, ограничение размера буфера `window_size`.
+    - `SafeResponder`: генерация действий в `dry_run=True`, запись JSONL audit log, блокировка `dry_run=False` без явного opt-in (`PermissionError`), защита от невалидных имён сервисов.
+    - `WebhookNotifier`: при `enabled=False` (дефолт) не вызывает сеть (проверить через `monkeypatch` на `urllib.request.urlopen`), отклонение `file://`, корректная отправка и обработка сетевой ошибки через mock `urlopen`.
+    - `scripts.watch_agent.main`: прогон с `--once --state-output ... --audit-log ...` на временном лог-файле, проверка валидности JSON-снимка и exit 0.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменены/созданы только файлы из `ALLOWED_FILES`.
+  - `requirements.txt` не изменён (никакой Kafka/Redis/requests).
+  - Air-Gapped сохранён: `WebhookNotifier` выключен по умолчанию, `SafeResponder` строго в `dry_run=True`.
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest`, `[PASS] smoke-import` включая `core.stream`, `core.responder`).
+
+---
+
+### STEP_ID: M2-04 — Интеграция в UI/Docker, сквозные E2E-тесты и документация v2.0
+- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по M2-03)
+- **ALLOWED_FILES:**
+  - `app.py`
+  - `Dockerfile`
+  - `.dockerignore`
+  - `tests/test_e2e_v2.py`
+  - `.ai/ARCHITECTURE.md`
+  - `README.md`
+- **SPEC:**
+  - **UI-интеграция в `app.py`:**
+    - В **Tab 1 (Detected Anomaly Feed)** добавить отображение `Template ID` (`feed["template_id"]`) и расширить текстовый поиск на `template_id` и `log_template`.
+    - Добавить компактную панель **Log Templates (Drain)** (в Tab 1 или Tab 3/новой секции): сводная таблица топ-шаблонов (`Template ID`, `Log Template`, `Hits`, `Anomalies`) с сортировкой по `Hits DESC`.
+    - В **Tab 3 (SRE Runbooks)** добавить блок **Safe Responder (Dry-Run Preview) & Watch Agent Status**:
+      - Генерация превью защитных действий через `SafeResponder(dry_run=True).plan_actions(...)` прямо по текущим аномалиям с явными бейджами `DRY-RUN ONLY` и `WEBHOOK: DISABLED (AIR-GAPPED)`.
+      - Опциональное поле пути к JSON-снимку `watch_agent.py` (`--state-output`): если файл существует на локальном диске — показать статус агента (processed lines, total alerts, last poll, recent actions); если не задан/не найден — показать инструкцию запуска CLI `python scripts/watch_agent.py --file <path> --state-output watch_status.json`.
+    - Весь динамический HTML экранировать через `html.escape`; ноль внешних URL/CDN; соблюдать правила `ruff` (включая `C408`).
+  - **Docker (`Dockerfile`, `.dockerignore`):**
+    - Убедиться, что `Dockerfile` включает весь новый код `core/` и `scripts/watch_agent.py` / `scripts/benchmark.py` (если нужно запускать CLI внутри контейнера — скорректировать `.dockerignore`, сохранив исключение `.ai/`, `.agent/`, `tests/`, `.git/`).
+    - Проверить сборку `docker build -t logsentry:v2-check .` если Docker daemon запущен на машине; если Docker недоступен — зафиксировать это в `.ai/EXECUTION_LOG.md` и выполнить статическую проверку `Dockerfile`/`.dockerignore`.
+  - **Сквозной тест (`tests/test_e2e_v2.py`):**
+    - Полный E2E-проход v2.0 без моков ядра: сырой неструктурированный лог (смесь Nginx + app + freeform с brute-force и 5xx) → `parse_logs()` (Drain шаблоны + 6 канонических колонок) → `AnomalyDetector.detect()` (оптимизированный ML + MITRE ATT&CK) → `LogDatabase` (все 5 `PRESET_QUERIES`, включая `Top Log Templates (Drain)`) → `FileTailer` + `StreamWindowProcessor` → `SafeResponder(dry_run=True)` + `WebhookNotifier(enabled=False)`.
+  - **Документация (`.ai/ARCHITECTURE.md`, `README.md`):**
+    - Актуализировать `.ai/ARCHITECTURE.md`: карта модулей v2.0 (`core/mitre.py`, `core/drain.py`, `core/stream.py`, `core/responder.py`, `scripts/benchmark.py`, `scripts/watch_agent.py`), обновлённый пайплайн и инварианты (Drain Schema, `dry_run=True`, Air-Gapped webhook off by default).
+    - Обновить `README.md`: добавить разделы о Drain Log Template Mining, Real-Time Watch Agent & Safe Responder (`dry-run`), таблицу сравнения бенчмарка **v1.0 vs v2.0** на 100 000 строк (`seed=42`, реальные цифры ускорения и ОЗУ из `M2-01`/`M2-02` прогона!), обновить `Project Structure` и `Table of Contents`.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменены/созданы только файлы из `ALLOWED_FILES`.
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest` включая `tests/test_e2e_v2.py`, `[PASS] smoke-import`).
+  - В `README.md` и `.ai/ARCHITECTURE.md` отражены все модули v2.0 и реальные цифры сравнения бенчмарков v1 vs v2.
