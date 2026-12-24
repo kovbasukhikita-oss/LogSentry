@@ -100,7 +100,7 @@
 ---
 
 ### STEP_ID: S0-03 — Зафиксировать правила ruff в `pyproject.toml`
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S0-02)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `pyproject.toml`
 - **SPEC:**

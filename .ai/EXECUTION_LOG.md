@@ -128,3 +128,35 @@ All checks passed!
 git add app.py core/database.py core/detector.py core/parser.py generator/log_generator.py scripts/check_gate.py tests/test_parser.py .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "refactor(lint): resolve remaining 28 ruff issues and achieve 100% green quality gate (S0-02)"
 ```
+
+### [2026-12-24 18:58] HYDROGEN — STEP_ID: S0-03
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `pyproject.toml` (создан)
+- **CHANGES:**
+  - Создан `pyproject.toml` в корне репозитория с секциями `[tool.ruff]` (`target-version = "py311"`, `line-length = 88`, `respect-gitignore = true`, `extend-exclude = [".ai", ".agent"]`) и `[tool.ruff.lint]` с точным набором `select` из `SPEC`.
+  - Секции `[project]` / `[build-system]`, `ignore` и `per-file-ignores` не добавлялись; `requirements.txt`, код приложения и тесты не изменялись.
+  - Проверено через `python -m ruff check . --show-settings`: `Settings path: "D:\_PROJECTS_ARCHIVE\LogSentry\pyproject.toml"`, `target_version = 3.11`, `line_length = 88`, `respect_gitignore = true`.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 12 passed, 2 warnings in 4.81s
+[PASS] smoke-import: verified (core.parser, core.detector, core.database, core.evaluator, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+
+--- python -m ruff check . ---
+All checks passed!
+```
+
+### [2026-12-24 18:59] NEON — STEP_ID: S0-03
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (создан только `pyproject.toml` + служебные `.ai/PLAN.md`, `.ai/EXECUTION_LOG.md`), `git diff` (код приложения, тесты и `requirements.txt` не тронуты), `pyproject.toml` (точное совпадение со `SPEC`, без `ignore`/`per-file-ignores`, без локальных путей и привязки к глобальному конфигу), `python -m ruff check . --show-settings` (`target_version = 3.11`, `line_length = 88`, `respect_gitignore = true`), `python -m ruff check .` (`All checks passed!`, exit 0), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 12 passed`, `[PASS] smoke-import`, exit 0).
+- **NOTES:** Профиль ruff полностью зафиксирован в `pyproject.toml` для воспроизводимого запуска на любой машине и в CI. Статус `S0-03` переведён в `DONE`. Шаг 0 (S0-01..S0-03) полностью завершён.
+- **NEXT_ACTION:** Зафиксировать шаг коммитом; репозиторий готов к планированию Спринта 1.
+```powershell
+git add pyproject.toml .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "chore(lint): pin ruff lint rules in pyproject.toml (S0-03)"
+```
