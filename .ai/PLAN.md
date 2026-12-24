@@ -137,3 +137,124 @@
   - `python -m ruff check .` → `All checks passed!`.
   - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest: 12 passed`, `[PASS] smoke-import`).
   - Код приложения и тесты не изменены.
+
+---
+
+## СПРИНТ 1 — MITRE ATT&CK маппинг и воспроизводимый CLI-бенчмарк (Cybersecurity / SRE)
+
+### STEP_ID: S1-01 — Модуль маппинга угроз MITRE ATT&CK (`core/mitre.py`) и unit-тесты
+- **STATUS:** DONE
+- **ALLOWED_FILES:**
+  - `core/mitre.py`
+  - `tests/test_mitre.py`
+- **SPEC:**
+  - Создать `core/mitre.py` (`from __future__ import annotations`, только stdlib `dataclasses`):
+    - `@dataclass(frozen=True) class MitreTechnique`: поля `technique_id: str`, `technique_name: str`, `tactic: str`.
+    - Константа `MITRE_ATTACK_MAPPING: dict[str, MitreTechnique]`, покрывающая все 5 классов угроз из `core/detector.py`:
+      - `"Auth / Brute-Force Pattern (401/403)"` → `MitreTechnique("T1110", "Brute Force", "Credential Access")`
+      - `"HTTP 5xx + Latency Spike"` → `MitreTechnique("T1499.003", "Application Exhaustion Flood", "Impact")`
+      - `"Server Error (HTTP 5xx)"` → `MitreTechnique("T1499.004", "Application or System Exploitation", "Impact")`
+      - `"High Latency Spike (Z-Score)"` → `MitreTechnique("T1499", "Endpoint Denial of Service", "Impact")`
+      - `"Multivariate Anomaly (Isolation Forest)"` → `MitreTechnique("T1190", "Exploit Public-Facing Application", "Initial Access")`
+    - Константа `MITRE_NONE_PLACEHOLDER = "—"`.
+    - `get_mitre_mapping(anomaly_reason: str) -> MitreTechnique | None`: возвращает `MitreTechnique` по ключу или `None` для `"Normal"` / пустых / неизвестных строк (устойчиво к пробелам по краям).
+    - `format_mitre_label(anomaly_reason: str) -> str`: возвращает `f"{t.technique_id} · {t.technique_name} ({t.tactic})"` или `MITRE_NONE_PLACEHOLDER` (`"—"`).
+    - `get_runbook_mitre_techniques(runbook_key: str) -> tuple[MitreTechnique, ...]`: для `"AUTH-01"` возвращает `(T1110,)`, для `"DB-01"` возвращает `(T1499.003, T1499.004, T1499)`, для неизвестного ключа — `()`.
+  - Создать `tests/test_mitre.py`:
+    - Проверка покрытия всех 5 классов аномалий и соответствия формата ID регулярному выражению `^T\d{4}(\.\d{3})?$`.
+    - Проверка краевых случаев: `"Normal"`, `""`, `"Unknown Reason"` → `None` и `"—"`.
+    - Проверка `format_mitre_label` и `get_runbook_mitre_techniques` (`"AUTH-01"`, `"DB-01"`, неизвестный ключ).
+  - Никаких сетевых вызовов и внешних зависимостей.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Созданы только `core/mitre.py` и `tests/test_mitre.py`.
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest` с новыми тестами, `[PASS] smoke-import`).
+
+---
+
+### STEP_ID: S1-02 — Обогащение DataFrame полями MITRE ATT&CK в `core/detector.py` и smoke-check
+- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S1-01)
+- **ALLOWED_FILES:**
+  - `core/detector.py`
+  - `scripts/check_gate.py`
+  - `tests/test_detector.py`
+- **SPEC:**
+  - В `core/detector.py`:
+    - Импортировать `MITRE_NONE_PLACEHOLDER`, `get_mitre_mapping` из `core.mitre`.
+    - В `AnomalyDetector.detect()` (включая edge-case `if df.empty:`) и `_classify()` гарантировать добавление 3 колонок: `mitre_id`, `mitre_technique`, `mitre_tactic` (строковые `object`-колонки; для `Normal` и неаномальных строк — `"—"`, для угроз — значения из `get_mitre_mapping`).
+    - Маппинг выполнять векторизованно через `.map(...)` по `df["anomaly_reason"]` (без построчного `.apply()` в Python-цикле, чтобы сохранить скорость и низкое ОЗУ на 100 000 строк).
+    - В `AnomalyDetector.get_summary_metrics()` добавить ключ `mitre_technique_counts: dict[str, int]` (счётчик аномалий по формату `f"{mitre_id} · {mitre_technique}"`, исключая `"—"`). Все существующие ключи (`total_records`, `anomaly_count`, `anomaly_rate_pct`, `avg_latency_ms`, `p95_latency_ms`, `error_rate_pct`, `top_anomaly_services`, `anomaly_reason_counts`) и их типы не менять.
+    - Обновить docstring модуля и `detect_anomalies`.
+  - В `scripts/check_gate.py` добавить `"core.mitre"` в `SMOKE_MODULES`.
+  - В `tests/test_detector.py` (не изменяя и не ослабляя существующие тесты!) добавить тесты:
+    - пустой DataFrame возвращает все 8 выходных колонок детектора, включая `mitre_id`, `mitre_technique`, `mitre_tactic`;
+    - на `brute_force_401` все аномалии 401/403 имеют `mitre_id == "T1110"` и `mitre_tactic == "Credential Access"`, а строки `Normal` имеют `"—"`;
+    - на `db_pool_leak_500` аномалии 5xx имеют `mitre_id` из `{"T1499.003", "T1499.004"}` и `mitre_tactic == "Impact"`;
+    - `get_summary_metrics` возвращает непустой `mitre_technique_counts` для аномального датафрейма и `{}` для пустого.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменены только `core/detector.py`, `scripts/check_gate.py`, `tests/test_detector.py`.
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest`, `[PASS] smoke-import` включает `core.mitre`).
+  - Контракт Schema Lock (6 входных колонок) и анти-утечка `is_attack` не нарушены.
+
+---
+
+### STEP_ID: S1-03 — Интеграция MITRE ATT&CK в интерфейс и SRE-ранбуки (`app.py`)
+- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S1-02)
+- **ALLOWED_FILES:**
+  - `app.py`
+- **SPEC:**
+  - Импортировать `get_runbook_mitre_techniques` из `core.mitre`.
+  - **Tab 1 — Detected Anomaly Feed (~стр. 935–985):**
+    - Добавить в `feed_table` колонки `"MITRE ATT&CK"` (`feed["mitre_id"].astype(str) + " · " + feed["mitre_technique"].astype(str)`) и `"MITRE Tactic"` (`feed["mitre_tactic"].astype(str)`), а также их `st.column_config.TextColumn`.
+    - Расширить текстовый фильтр `search_query` на `mitre_id`, `mitre_technique` и `mitre_tactic`.
+    - Кнопка экспорта CSV автоматически сохраняет новые колонки (так как экспортирует `feed`).
+  - **Tab 3 — SRE Runbooks (~стр. 1148–1265):**
+    - Вверху вкладки (когда `not df_anom_rb.empty`) добавить компактную сводку **MITRE ATT&CK Coverage** (`st.dataframe` со столбцами `Technique ID`, `Technique`, `Tactic`, `Events`, отсортировано по `Events DESC`, исключая `"—"`).
+    - В заголовочную карточку `Runbook #AUTH-01` вывести теги MITRE ATT&CK из `get_runbook_mitre_techniques("AUTH-01")` (ID, название, тактика) с экранированием через `html.escape`.
+    - В заголовочную карточку `Runbook #DB-01` вывести теги MITRE ATT&CK из `get_runbook_mitre_techniques("DB-01")` (ID, название, тактика) с экранированием через `html.escape`.
+  - Строгий Air-Gapped: никаких внешних URL/запросов/CDN; использовать только существующий `PALETTE` и офлайн CSS.
+  - Проверить соответствие правилам `ruff` (включая `C408` — литералы словарей `{...}`, без `dict(...)`).
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменён только `app.py`.
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest`, `[PASS] smoke-import` включая компиляцию `app.py`).
+
+---
+
+### STEP_ID: S1-04 — Профилирование в `core/evaluator.py`, CLI-бенчмарк `scripts/benchmark.py` (100k строк) и unit-тесты
+- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S1-03)
+- **ALLOWED_FILES:**
+  - `core/evaluator.py`
+  - `scripts/benchmark.py`
+  - `tests/test_benchmark.py`
+- **SPEC:**
+  - **`core/evaluator.py`:**
+    - Добавить замеры времени через `time.perf_counter()` непосредственно вокруг `parse_logs(blind_df)` (`parse_time_ms`) и `detector.detect(parsed_df)` (`detect_time_ms`), а также `total_time_ms` и `throughput_eps` (`round(n / (total_sec), 1)` с защитой от деления на ноль).
+    - Добавить keyword-only параметр `measure_memory: bool = False` в `evaluate_detector()`. При `True`: замерять пик Python-памяти (`peak_memory_mb: float`, в MiB, округление до 2 знаков) через stdlib `tracemalloc` (если `tracemalloc.is_tracing()` было `False` — запускать и останавливать в `finally`; если уже был запущен — вызывать `reset_peak()` и не останавливать). При `False`: `peak_memory_mb = None`.
+    - Все существующие ключи возвращаемого словаря (`scenario`, `num_records`, `actual_positives`, `attack_ratio`, `z_threshold`, `contamination`, `baseline_zscore`, `hybrid_logsentry`, `f1_delta`) и дефолты параметров сохранить без изменений.
+    - Добавить функцию `format_benchmark_markdown(reports: Sequence[dict[str, Any]]) -> str`: генерирует готовую Markdown-таблицу для README со столбцами `Scenario | Records | Method | Precision | Recall | F1-Score | Parse (ms) | Detect (ms) | Peak RAM (MB)` (две строки на сценарий: `Baseline MAD Z-Score` и `Hybrid LogSentry`, форматирование чисел 4 знака для Precision/Recall/F1, 1 знак для ms, 2 знака для MB или `N/A` если `None`).
+  - **`scripts/benchmark.py`:**
+    - Кроссплатформенный CLI-скрипт (Windows/Linux, UTF-8 `reconfigure` через `contextlib.suppress(OSError, ValueError)`), использующий только stdlib (`argparse`, `contextlib`, `gc`, `json`, `pathlib`, `sys`) и `core.evaluator`.
+    - Поддерживаемые аргументы `parse_args(argv: Sequence[str] | None = None)`:
+      - `--records` (`int`, default `100_000`; валидация `>= 10`, иначе код возврата `2` / `ValueError`)
+      - `--seed` (`int`, default `42`)
+      - `--scenarios` (`nargs="+"`, default `["brute_force_401", "db_pool_leak_500", "mixed_storm"]`; валидация по допустимому множеству `{"normal", "brute_force_401", "db_pool_leak_500", "mixed_storm"}`)
+      - `--z-threshold` (`float`, default `3.0`)
+      - `--contamination` (`float`, default `0.15`)
+      - `--attack-ratio` (`float`, default `0.15`)
+      - `--output` (`Path | None`, default `None` — сохраняет готовый Markdown-отчёт в файл в UTF-8)
+      - `--json` (`action="store_true"` — выводит JSON-отчёт вместо Markdown)
+    - Перед каждым сценарием вызывает `gc.collect()` для чистоты замера `peak_memory_mb`.
+    - Функция `main(argv: Sequence[str] | None = None) -> int` возвращает `0` при успехе.
+  - **`tests/test_benchmark.py`:**
+    - Тест воспроизводимости: два запуска `evaluate_detector(scenario="mixed_storm", num_records=300, seed=42)` дают идентичные Precision/Recall/F1.
+    - Тест телеметрии: проверка типов и границ `parse_time_ms >= 0`, `detect_time_ms >= 0`, `total_time_ms >= 0`, `throughput_eps > 0`, `peak_memory_mb is None` при `measure_memory=False` и `peak_memory_mb > 0` при `measure_memory=True`.
+    - Тест `format_benchmark_markdown()`: проверяет заголовки таблицы, наличие обеих строк (`Baseline MAD Z-Score` и `Hybrid LogSentry`), форматирование при `peak_memory_mb=None` и при числовом значении.
+    - Тест CLI `scripts.benchmark.main`: прогон с `["--records", "200", "--seed", "42", "--scenarios", "mixed_storm"]` в Markdown и `--json` режимах + `--output` во временный файл `tmp_path` + ошибка на `--records 5`.
+  - **Контрольный прогон на 100 000 строк:** после прохождения `check_gate.py` выполнить `python scripts/benchmark.py --records 100000 --seed 42` и приложить итоговую Markdown-таблицу в запись `.ai/EXECUTION_LOG.md` (файл README на этом шаге не редактировать).
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **DONE_CRITERIA:**
+  - Изменены/созданы только `core/evaluator.py`, `scripts/benchmark.py`, `tests/test_benchmark.py`.
+  - `python scripts/check_gate.py` → код возврата 0 (`[PASS] ruff`, `[PASS] pytest`, `[PASS] smoke-import`).
+  - `python scripts/benchmark.py --records 100000 --seed 42` завершается с кодом 0 и выводит готовую Markdown-таблицу с метриками, временем парсинга/детекции и пиковым ОЗУ.

@@ -160,3 +160,34 @@ All checks passed!
 git add pyproject.toml .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "chore(lint): pin ruff lint rules in pyproject.toml (S0-03)"
 ```
+
+### [2026-12-24 19:07] HYDROGEN — STEP_ID: S1-01
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `core/mitre.py` (создан)
+  - `tests/test_mitre.py` (создан)
+- **CHANGES:**
+  - Создан модуль `core/mitre.py` (только stdlib `dataclasses`, `from __future__ import annotations`) с frozen dataclass `MitreTechnique`, словарём `MITRE_ATTACK_MAPPING` для всех 5 классов угроз и константой `MITRE_NONE_PLACEHOLDER = "—"`.
+  - Реализованы функции `get_mitre_mapping()` (устойчива к пробелам по краям, возвращает `None` для `"Normal"`, пустых и неизвестных строк), `format_mitre_label()` и `get_runbook_mitre_techniques()` для ключей `"AUTH-01"` и `"DB-01"`.
+  - Создан файл `tests/test_mitre.py` с 8 новыми тестами (покрытие всех 5 классов и regex-валидация ID `^T\d{4}(\.\d{3})?$`, краевые случаи, форматирование меток и маппинг ранбуков).
+  - Сторонние файлы, зависимости и существующие тесты не изменялись.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 20 passed, 2 warnings in 4.81s
+[PASS] smoke-import: verified (core.parser, core.detector, core.database, core.evaluator, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+
+### [2026-12-24 19:21] NEON — STEP_ID: S1-01
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (созданы только `core/mitre.py` и `tests/test_mitre.py` + служебные `.ai/PLAN.md`, `.ai/EXECUTION_LOG.md`), `git diff` (существующий код и тесты не тронуты), `core/mitre.py` (корректные MITRE ATT&CK ID/названия/тактики для всех 5 классов, только stdlib `dataclasses`, строго Air-Gapped), `tests/test_mitre.py` (8 тестов с краевыми случаями), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 20 passed`, `[PASS] smoke-import`, exit 0).
+- **NOTES:** Реализация полностью соответствует `SPEC` и `DONE_CRITERIA`. Статус `S1-01` переведён в `DONE`.
+- **NEXT_ACTION:** Зафиксировать шаг коммитом и запускать `S1-02`.
+```powershell
+git add core/mitre.py tests/test_mitre.py .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "feat(mitre): add MITRE ATT&CK threat mapping module and unit tests (S1-01)"
+```
