@@ -7,7 +7,8 @@ outside the parser and detector inputs.
 
 from __future__ import annotations
 
-from typing import Any, Optional, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -39,12 +40,12 @@ def _compute_binary_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str,
 
 
 def evaluate_detector(
-    df: Optional[pd.DataFrame] = None,
-    y_true: Optional[Sequence[bool]] = None,
+    df: pd.DataFrame | None = None,
+    y_true: Sequence[bool] | None = None,
     *,
     scenario: str = "mixed_storm",
     num_records: int = 1000,
-    seed: Optional[int] = 42,
+    seed: int | None = 42,
     z_threshold: float = 3.0,
     contamination: float = 0.15,
     attack_ratio: float = 0.15,
@@ -123,7 +124,7 @@ def evaluate_detector(
 
 
 def run_benchmark(
-    scenarios: Optional[Sequence[str]] = None,
+    scenarios: Sequence[str] | None = None,
     num_records: int = 1000,
     seed: int = 42,
     z_threshold: float = 3.0,

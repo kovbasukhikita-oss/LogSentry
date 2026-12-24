@@ -18,8 +18,8 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from sklearn.metrics import f1_score
 import streamlit as st
+from sklearn.metrics import f1_score
 
 from core.database import PRESET_QUERIES, LogDatabase
 from core.detector import AnomalyDetector

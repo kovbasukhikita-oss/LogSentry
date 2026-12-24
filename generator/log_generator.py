@@ -8,11 +8,9 @@ LogSentry schema contract.
 from __future__ import annotations
 
 import random
-from typing import Optional
 
 import numpy as np
 import pandas as pd
-
 
 # ---------------------------------------------------------------------------
 # Service profiles: (base_latency_ms, latency_std_ms)
@@ -108,8 +106,8 @@ class LogGenerator:
         self,
         num_records: int = 1000,
         scenario: str = "normal",
-        seed: Optional[int] = None,
-        attack_ratio: Optional[float] = None,
+        seed: int | None = None,
+        attack_ratio: float | None = None,
     ) -> None:
         self.num_records = max(num_records, 1)
         self.scenario = scenario.lower().strip()
@@ -294,8 +292,8 @@ class LogGenerator:
 def generate_logs(
     num_records: int = 1000,
     scenario: str = "normal",
-    seed: Optional[int] = None,
-    attack_ratio: Optional[float] = None,
+    seed: int | None = None,
+    attack_ratio: float | None = None,
 ) -> pd.DataFrame:
     """Generate a synthetic log DataFrame.
 
@@ -328,8 +326,8 @@ def generate_logs(
 def generate_logs_with_ground_truth(
     num_records: int = 1000,
     scenario: str = "normal",
-    seed: Optional[int] = None,
-    attack_ratio: Optional[float] = None,
+    seed: int | None = None,
+    attack_ratio: float | None = None,
 ) -> tuple[pd.DataFrame, list[bool]]:
     """Generate synthetic logs together with an isolated ``is_attack`` ground-truth list.
 

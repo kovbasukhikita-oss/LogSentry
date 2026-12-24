@@ -11,11 +11,9 @@ SQL statements.
 from __future__ import annotations
 
 import time
-from typing import Optional
 
 import duckdb
 import pandas as pd
-
 
 # ---------------------------------------------------------------------------
 # Preset analytical queries
@@ -115,7 +113,7 @@ class LogDatabase:
 
     def execute_query(
         self, sql: str
-    ) -> tuple[pd.DataFrame, float, Optional[str]]:
+    ) -> tuple[pd.DataFrame, float, str | None]:
         """Execute *sql* against the registered ``logs`` table.
 
         Returns

@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -148,7 +148,7 @@ class LogParser:
     canonical LogSentry 6-column schema."""
 
     def parse(
-        self, data: Any, filename: Optional[str] = None
+        self, data: Any, filename: str | None = None
     ) -> pd.DataFrame:
         """Parse *data* and return a normalised DataFrame.
 
@@ -171,7 +171,7 @@ class LogParser:
     # Ingestion — convert any input into a raw DataFrame
     # ------------------------------------------------------------------
 
-    def _ingest(self, data: Any, filename: Optional[str]) -> pd.DataFrame:
+    def _ingest(self, data: Any, filename: str | None) -> pd.DataFrame:
         # Already a DataFrame
         if isinstance(data, pd.DataFrame):
             return data.copy()
@@ -239,7 +239,7 @@ class LogParser:
     # JSON / NDJSON
     # ------------------------------------------------------------------
 
-    def _try_json(self, text: str) -> Optional[pd.DataFrame]:
+    def _try_json(self, text: str) -> pd.DataFrame | None:
         # Try full JSON parse
         try:
             obj = json.loads(text)
@@ -274,7 +274,7 @@ class LogParser:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _try_csv(text: str) -> Optional[pd.DataFrame]:
+    def _try_csv(text: str) -> pd.DataFrame | None:
         try:
             df = pd.read_csv(
                 io.StringIO(text),
@@ -313,7 +313,7 @@ class LogParser:
 
     # --- Nginx / Apache ---
     @staticmethod
-    def _match_nginx(line: str) -> Optional[dict]:
+    def _match_nginx(line: str) -> dict | None:
         m = _RE_NGINX.match(line)
         if not m:
             return None
@@ -335,7 +335,7 @@ class LogParser:
 
     # --- Structured app log ---
     @staticmethod
-    def _match_app(line: str) -> Optional[dict]:
+    def _match_app(line: str) -> dict | None:
         m = _RE_APP.match(line)
         if not m:
             return None
@@ -364,7 +364,7 @@ class LogParser:
 
     # --- Syslog RFC-3164 ---
     @staticmethod
-    def _match_syslog3164(line: str) -> Optional[dict]:
+    def _match_syslog3164(line: str) -> dict | None:
         m = _RE_SYSLOG3164.match(line)
         if not m:
             return None
@@ -394,7 +394,7 @@ class LogParser:
 
     # --- Syslog RFC-5424 ---
     @staticmethod
-    def _match_syslog5424(line: str) -> Optional[dict]:
+    def _match_syslog5424(line: str) -> dict | None:
         m = _RE_SYSLOG5424.match(line)
         if not m:
             return None
@@ -547,7 +547,7 @@ class LogParser:
 _parser = LogParser()
 
 
-def parse_logs(data: Any, filename: Optional[str] = None) -> pd.DataFrame:
+def parse_logs(data: Any, filename: str | None = None) -> pd.DataFrame:
     """Parse *data* into a normalised LogSentry DataFrame."""
     return _parser.parse(data, filename)
 
