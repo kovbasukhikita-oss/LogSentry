@@ -20,12 +20,10 @@ def _assert_canonical_schema(df: pd.DataFrame) -> None:
 
 
 def test_parse_nginx_access_log() -> None:
-    nginx_logs = "\n".join(
-        [
-            '192.168.1.10 - frank [10/Oct/2026:13:55:36 +0000] "GET /api/v1/catalog HTTP/1.1" 200 2326 "-" "Mozilla/5.0" 0.042',
-            '185.220.101.42 - - [10/Oct/2026:13:56:01 +0000] "POST /api/v1/auth/login HTTP/1.1" 401 180 "-" "curl/8.0" 0.015',
-            '10.0.0.5 - - [10/Oct/2026:13:56:15 +0000] "POST /api/v1/payments/charge HTTP/1.1" 502 512 "-" "okhttp/4.9" 2.450',
-        ]
+    nginx_logs = (
+        '192.168.1.10 - frank [10/Oct/2026:13:55:36 +0000] "GET /api/v1/catalog HTTP/1.1" 200 2326 "-" "Mozilla/5.0" 0.042\n'
+        '185.220.101.42 - - [10/Oct/2026:13:56:01 +0000] "POST /api/v1/auth/login HTTP/1.1" 401 180 "-" "curl/8.0" 0.015\n'
+        '10.0.0.5 - - [10/Oct/2026:13:56:15 +0000] "POST /api/v1/payments/charge HTTP/1.1" 502 512 "-" "okhttp/4.9" 2.450'
     )
     df = parse_logs(nginx_logs, filename="access.log")
     _assert_canonical_schema(df)
@@ -37,11 +35,9 @@ def test_parse_nginx_access_log() -> None:
 
 
 def test_parse_syslog_rfc3164_and_rfc5424() -> None:
-    syslog_lines = "\n".join(
-        [
-            "<134>Oct 15 14:22:01 web-01 auth-service[412]: POST /login 401 failed from 185.220.101.42",
-            "<131>1 2026-10-15T14:22:05Z db-01 postgres 991 - - FATAL: remaining connection slots reserved",
-        ]
+    syslog_lines = (
+        "<134>Oct 15 14:22:01 web-01 auth-service[412]: POST /login 401 failed from 185.220.101.42\n"
+        "<131>1 2026-10-15T14:22:05Z db-01 postgres 991 - - FATAL: remaining connection slots reserved"
     )
     df = parse_logs(syslog_lines, filename="syslog.log")
     _assert_canonical_schema(df)

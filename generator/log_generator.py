@@ -191,7 +191,7 @@ class LogGenerator:
 
     def _generate_mixed(self, inject_brute: bool, inject_db: bool) -> pd.DataFrame:
         ratio = 0.40 if self.attack_ratio is None else float(np.clip(self.attack_ratio, 0.01, 0.90))
-        anomaly_budget = max(1, int(round(self.num_records * ratio)))
+        anomaly_budget = max(1, round(self.num_records * ratio))
         normal_count = self.num_records - anomaly_budget
 
         # Generate the normal baseline first

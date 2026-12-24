@@ -8,6 +8,7 @@ input into the canonical 6-column LogSentry schema.
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import re
@@ -283,7 +284,9 @@ class LogParser:
                 on_bad_lines="skip",
             )
             return df
-        except Exception:
+        except (ValueError, TypeError, csv.Error):
+            # ParserError / EmptyDataError / UnicodeDecodeError subclass ValueError;
+            # csv.Error comes from delimiter sniffing (sep=None).
             return None
 
     # ------------------------------------------------------------------

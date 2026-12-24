@@ -11,6 +11,7 @@ Exits with 0 only when all active checks pass, otherwise 1.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 import py_compile
@@ -36,10 +37,8 @@ def _configure_utf8_streams() -> None:
     for stream_name in ("stdout", "stderr"):
         stream = getattr(sys, stream_name, None)
         if stream is not None and hasattr(stream, "reconfigure"):
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
 
 
 def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -109,7 +108,7 @@ def check_smoke_imports() -> bool:
     for mod_name in SMOKE_MODULES:
         try:
             importlib.import_module(mod_name)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - smoke-check must report any import/compile failure
             errors.append(f"import {mod_name}: {type(exc).__name__}: {exc}")
 
     for rel_path in COMPILE_ONLY_FILES:
@@ -119,7 +118,7 @@ def check_smoke_imports() -> bool:
             continue
         try:
             py_compile.compile(str(file_path), doraise=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - smoke-check must report any import/compile failure
             errors.append(f"compile {rel_path}: {type(exc).__name__}: {exc}")
 
     if not errors:

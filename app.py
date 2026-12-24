@@ -475,30 +475,30 @@ def _apply_soc_theme(fig: go.Figure, height: int = 330) -> go.Figure:
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         height=height,
-        font=dict(family=_FONT_SANS, color=PALETTE["text"], size=12),
-        legend=dict(
-            orientation="h",
-            y=1.12,
-            x=0,
-            yanchor="bottom",
-            xanchor="left",
-            bgcolor="rgba(0,0,0,0)",
-            borderwidth=0,
-            font=dict(color=PALETTE["text"], size=11),
-        ),
-        xaxis=dict(
-            gridcolor=PALETTE["border"],
-            zerolinecolor=PALETTE["border"],
-            automargin=True,
-            tickfont=dict(color=PALETTE["muted"], family=_FONT_MONO, size=10),
-        ),
-        yaxis=dict(
-            gridcolor=PALETTE["border"],
-            zerolinecolor=PALETTE["border"],
-            automargin=True,
-            tickfont=dict(color=PALETTE["muted"], family=_FONT_MONO, size=10),
-        ),
-        margin=dict(t=45, l=10, r=10, b=10),
+        font={"family": _FONT_SANS, "color": PALETTE["text"], "size": 12},
+        legend={
+            "orientation": "h",
+            "y": 1.12,
+            "x": 0,
+            "yanchor": "bottom",
+            "xanchor": "left",
+            "bgcolor": "rgba(0,0,0,0)",
+            "borderwidth": 0,
+            "font": {"color": PALETTE["text"], "size": 11},
+        },
+        xaxis={
+            "gridcolor": PALETTE["border"],
+            "zerolinecolor": PALETTE["border"],
+            "automargin": True,
+            "tickfont": {"color": PALETTE["muted"], "family": _FONT_MONO, "size": 10},
+        },
+        yaxis={
+            "gridcolor": PALETTE["border"],
+            "zerolinecolor": PALETTE["border"],
+            "automargin": True,
+            "tickfont": {"color": PALETTE["muted"], "family": _FONT_MONO, "size": 10},
+        },
+        margin={"t": 45, "l": 10, "r": 10, "b": 10},
     )
     return fig
 
@@ -871,12 +871,12 @@ with tab_radar:
                         "Z-Score: %{y:.2f}σ<br>"
                         "Class: %{customdata[2]}<extra></extra>"
                     ),
-                    marker=dict(
-                        size=7,
-                        opacity=0.85,
-                        color=SEVERITY_COLORS[bucket_name],
-                        line=dict(width=0.5, color=PALETTE["bg"]),
-                    ),
+                    marker={
+                        "size": 7,
+                        "opacity": 0.85,
+                        "color": SEVERITY_COLORS[bucket_name],
+                        "line": {"width": 0.5, "color": PALETTE["bg"]},
+                    },
                 )
             )
 
@@ -887,7 +887,7 @@ with tab_radar:
             line_width=1.5,
             annotation_text=f"Z={z_threshold:.1f}σ threshold",
             annotation_position="top right",
-            annotation_font=dict(color=PALETTE["cyan"], family=_FONT_MONO, size=10),
+            annotation_font={"color": PALETTE["cyan"], "family": _FONT_MONO, "size": 10},
         )
         fig_sp.add_vline(
             x=500.0,
@@ -896,7 +896,7 @@ with tab_radar:
             line_width=1.5,
             annotation_text="500ms latency threshold",
             annotation_position="top left",
-            annotation_font=dict(color=PALETTE["amber"], family=_FONT_MONO, size=10),
+            annotation_font={"color": PALETTE["amber"], "family": _FONT_MONO, "size": 10},
         )
         _apply_soc_theme(fig_sp, height=340)
         fig_sp.update_xaxes(title_text="Response Latency (ms)")
@@ -1247,8 +1247,8 @@ with tab_runbooks:
                         y=deg_ts["response_time_ms"],
                         mode="lines+markers",
                         name="Mean 5xx Latency (ms)",
-                        line=dict(color=PALETTE["red"], width=2),
-                        marker=dict(size=6, color=PALETTE["red"]),
+                        line={"color": PALETTE["red"], "width": 2},
+                        marker={"size": 6, "color": PALETTE["red"]},
                         fill="tozeroy",
                         fillcolor="rgba(239, 68, 68, 0.12)",
                     )

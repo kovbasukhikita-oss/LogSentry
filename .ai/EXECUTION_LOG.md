@@ -88,3 +88,43 @@ Found 28 errors.
 git add app.py core/database.py core/evaluator.py core/parser.py generator/log_generator.py .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "chore(lint): apply safe ruff autofixes for UP045, UP035, I001 (S0-01)"
 ```
+
+### [2026-12-24 19:00] HYDROGEN — STEP_ID: S0-02
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `app.py`
+  - `core/database.py`
+  - `core/detector.py`
+  - `core/parser.py`
+  - `generator/log_generator.py`
+  - `scripts/check_gate.py`
+  - `tests/test_parser.py`
+- **CHANGES:**
+  - `C408` (`app.py`, 14): `dict(k=v)` → литералы `{"k": v}` вручную (без `--unsafe-fixes`); нормализованное AST до/после идентично (проверено скриптом).
+  - `F811` (`core/detector.py`): удалено первое перекрытое `get_summary_metrics` (ключи `total_events`/`error_rate_5xx`). `git grep`: единственный вызов `app.py:737` использует только ключи второго варианта (`total_records`, `anomaly_count`, `anomaly_rate_pct`, `p95_latency_ms`, `error_rate_pct`); второе определение не тронуто.
+  - `BLE001`/`S110` (`core/database.py`, `core/parser.py`, `scripts/check_gate.py`): `execute_query` → `except duckdb.Error`; `register()`/`close()` → `contextlib.suppress(duckdb.Error)`; `_try_csv` → `except (ValueError, TypeError, csv.Error)` (+ `import csv`, stdlib); `stream.reconfigure` → `contextlib.suppress(OSError, ValueError)`. Контракт `execute_query` (`(empty_df, elapsed, error)`) и идемпотентность `close()` проверены вручную. Два широких `except Exception` в `check_smoke_imports` оставлены с обоснованным `# noqa: BLE001 - smoke-check must report any import/compile failure` (единственные `noqa`).
+  - `FLY002` (`tests/test_parser.py`, 2 места): `"\n".join([...])` → конкатенация строк с `\n`; значения `nginx_logs`/`syslog_lines` побайтово идентичны версии из `HEAD` (проверено сравнением через AST). Ассерты не менялись, тесты не удалялись.
+  - `RUF046` (`generator/log_generator.py:194`): `int(round(x))` → `round(x)`.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 12 passed, 2 warnings in 4.75s
+[PASS] smoke-import: verified (core.parser, core.detector, core.database, core.evaluator, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+
+--- python -m ruff check . ---
+All checks passed!
+```
+
+### [2026-12-24 18:56] NEON — STEP_ID: S0-02
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (строго 7 файлов `ALLOWED_FILES` + `.ai/PLAN.md`, `.ai/EXECUTION_LOG.md`), `git diff` (проверен построчно по всем 7 файлам), `git grep` (`get_summary_metrics`, старые ключи, `noqa`), Air-Gapped (ок), зависимости (добавлены только stdlib `contextlib`, `csv`), `python -m ruff check .` (`All checks passed!`, exit 0), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 12 passed`, `[PASS] smoke-import`, exit 0).
+- **NOTES:** Удалён именно мёртвый первый дубль `get_summary_metrics` (`core/detector.py`); старые ключи нигде в коде не используются. Сужения исключений корректны (`duckdb.Error`; `(ValueError, TypeError, csv.Error)` в `_try_csv` — проверена иерархия `ParserError`/`EmptyDataError`/`UnicodeDecodeError` ⊂ `ValueError`; `contextlib.suppress(OSError, ValueError)` для `reconfigure`). `# noqa: BLE001` встречаются ровно 2 раза и только в `scripts/check_gate.py` (`check_smoke_imports`). В `tests/test_parser.py` изменены только 2 строковых литерала (побайтово эквивалентны), ассерты не тронуты. Статус `S0-02` переведён в `DONE`.
+- **NEXT_ACTION:** Зафиксировать шаг коммитом и запускать `S0-03` (`pyproject.toml`).
+```powershell
+git add app.py core/database.py core/detector.py core/parser.py generator/log_generator.py scripts/check_gate.py tests/test_parser.py .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "refactor(lint): resolve remaining 28 ruff issues and achieve 100% green quality gate (S0-02)"
+```

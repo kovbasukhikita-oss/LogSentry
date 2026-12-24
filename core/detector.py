@@ -81,37 +81,6 @@ class AnomalyDetector:
 
         return df
 
-    def get_summary_metrics(self, df: pd.DataFrame) -> dict[str, Any]:
-        """Compute dashboard-level KPI metrics from an enriched DF."""
-        if df.empty:
-            return {
-                "total_events": 0,
-                "error_rate_5xx": 0.0,
-                "auth_failures": 0,
-                "p95_latency": 0.0,
-                "p99_latency": 0.0,
-                "anomaly_count": 0,
-            }
-
-        n = len(df)
-        is_5xx = df["status_code"] >= 500
-        is_auth = df["status_code"].isin([401, 403])
-
-        p95 = float(np.percentile(df["response_time_ms"].values, 95))
-        p99 = float(np.percentile(df["response_time_ms"].values, 99))
-
-        anomaly_col = "is_anomaly" if "is_anomaly" in df.columns else None
-        anomaly_count = int(df[anomaly_col].sum()) if anomaly_col else 0
-
-        return {
-            "total_events": n,
-            "error_rate_5xx": round(float(is_5xx.sum()) / n * 100.0, 2),
-            "auth_failures": int(is_auth.sum()),
-            "p95_latency": round(p95, 2),
-            "p99_latency": round(p99, 2),
-            "anomaly_count": anomaly_count,
-        }
-
     # ------------------------------------------------------------------
     # Level 1 — Grouped robust Z-score
     # ------------------------------------------------------------------

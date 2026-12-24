@@ -72,7 +72,7 @@
 ---
 
 ### STEP_ID: S0-02 — Ручное исправление оставшихся 28 ошибок ruff
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S0-01)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `app.py`
   - `core/database.py`

@@ -10,6 +10,7 @@ SQL statements.
 
 from __future__ import annotations
 
+import contextlib
 import time
 
 import duckdb
@@ -96,10 +97,8 @@ class LogDatabase:
         Re-registering replaces the previous data.
         """
         if self._registered:
-            try:
+            with contextlib.suppress(duckdb.Error):
                 self.con.execute("DROP VIEW IF EXISTS logs")
-            except Exception:
-                pass
         self.con.register("logs", df)
         self._registered = True
 
@@ -131,7 +130,7 @@ class LogDatabase:
             result = self.con.execute(sql).fetchdf()
             elapsed = (time.perf_counter() - start) * 1000.0
             return result, round(elapsed, 2), None
-        except Exception as exc:
+        except duckdb.Error as exc:
             elapsed = (time.perf_counter() - start) * 1000.0
             return pd.DataFrame(), round(elapsed, 2), str(exc)
 
@@ -141,7 +140,5 @@ class LogDatabase:
 
     def close(self) -> None:
         """Explicitly close the DuckDB connection."""
-        try:
+        with contextlib.suppress(duckdb.Error):
             self.con.close()
-        except Exception:
-            pass
