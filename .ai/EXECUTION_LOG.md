@@ -254,3 +254,46 @@ git commit -m "feat(detector): enrich anomalies with vectorized MITRE ATT&CK met
 git add app.py .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "feat(ui): display MITRE ATT&CK tags, coverage table, and runbook mapping in dashboard (S1-03)"
 ```
+
+### [2026-12-24 19:56] HYDROGEN — STEP_ID: S1-04
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `core/evaluator.py`
+  - `scripts/benchmark.py` (создан)
+  - `tests/test_benchmark.py` (создан)
+- **CHANGES:**
+  - В `core/evaluator.py` добавлены замеры времени через `time.perf_counter()` вокруг `parse_logs(blind_df)` (`parse_time_ms`) и `detector.detect(parsed_df)` (`detect_time_ms`), вычисление `total_time_ms` и `throughput_eps`, а также keyword-only параметр `measure_memory: bool = False` (пик Python-памяти `peak_memory_mb` в MiB через stdlib `tracemalloc` с корректным сохранением уже активного трейсинга). Все существующие ключи и дефолты сохранены.
+  - В `core/evaluator.py` добавлена функция `format_benchmark_markdown(reports)` для генерации Markdown-таблицы (2 строки на сценарий: `Baseline MAD Z-Score` и `Hybrid LogSentry`, форматирование 4 знака для метрик, 1 знак для ms, 2 знака для MB или `N/A`).
+  - Создан кроссплатформенный CLI-скрипт `scripts/benchmark.py` (stdlib + `core.evaluator`, UTF-8 `reconfigure` через `contextlib.suppress(OSError, ValueError)`, `parse_args`, `main`, аргументы `--records`/`--seed`/`--scenarios`/`--z-threshold`/`--contamination`/`--attack-ratio`/`--output`/`--json`, валидация `--records >= 10` и сценариев, `gc.collect()` перед каждым сценарием).
+  - Создан `tests/test_benchmark.py` с 6 новыми тестами (воспроизводимость, телеметрия и `measure_memory`, сохранение активного `tracemalloc`, `format_benchmark_markdown`, CLI Markdown/`--json`/`--output` и отказ на `--records 5`). `README.md` не редактировался.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 30 passed, 2 warnings in 13.34s
+[PASS] smoke-import: verified (core.parser, core.mitre, core.detector, core.database, core.evaluator, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+- **BENCHMARK_CMD:** `python scripts/benchmark.py --records 100000 --seed 42` (exit 0, ~30s)
+```markdown
+| Scenario | Records | Method | Precision | Recall | F1-Score | Parse (ms) | Detect (ms) | Peak RAM (MB) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| `brute_force_401` | 100,000 | Baseline MAD Z-Score | 0.0000 | 0.0000 | 0.0000 | 57.4 | 5004.7 | 39.11 |
+| `brute_force_401` | 100,000 | Hybrid LogSentry | 0.8970 | 1.0000 | 0.9457 | 57.4 | 5004.7 | 39.11 |
+| `db_pool_leak_500` | 100,000 | Baseline MAD Z-Score | 0.9386 | 1.0000 | 0.9683 | 57.3 | 5080.8 | 40.57 |
+| `db_pool_leak_500` | 100,000 | Hybrid LogSentry | 0.9086 | 1.0000 | 0.9521 | 57.3 | 5080.8 | 40.57 |
+| `mixed_storm` | 100,000 | Baseline MAD Z-Score | 0.8666 | 0.5000 | 0.6341 | 55.6 | 4936.2 | 38.88 |
+| `mixed_storm` | 100,000 | Hybrid LogSentry | 0.9279 | 0.9953 | 0.9604 | 55.6 | 4936.2 | 38.88 |
+```
+
+### [2026-12-24 20:21] NEON — STEP_ID: S1-04
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (строго `core/evaluator.py`, `scripts/benchmark.py`, `tests/test_benchmark.py` + `.ai/PLAN.md`, `.ai/EXECUTION_LOG.md`; `README.md` не тронут), `git diff` и новые файлы проверены построчно, `tracemalloc` (`finally: tracemalloc.stop()` и сохранение внешнего трейсинга), автономный запуск CLI (`python scripts/benchmark.py --records 300 --seed 42 --scenarios mixed_storm --json` → exit 0), Air-Gapped (только stdlib + `core.evaluator`), таблица на 100 000 строк правдоподобна (F1 0.9457–0.9604, ~5s, ~39–41 MB peak RAM, без NaN/нулей), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 30 passed`, `[PASS] smoke-import`, exit 0).
+- **NOTES:** Все требования `SPEC` и `DONE_CRITERIA` выполнены. Статус `S1-04` переведён в `DONE`. **Спринт 1 (`S1-01`–`S1-04`) полностью завершён.**
+- **NEXT_ACTION:** Зафиксировать шаг коммитом; далее при желании можно обновить `README.md` и `.ai/ARCHITECTURE.md` результатами 100k-бенчмарка и MITRE ATT&CK.
+```powershell
+git add core/evaluator.py scripts/benchmark.py tests/test_benchmark.py .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "feat(benchmark): add latency/RAM profiling, 100k CLI benchmark, and tests (S1-04)"
+```

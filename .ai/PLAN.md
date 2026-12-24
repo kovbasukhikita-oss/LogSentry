@@ -223,7 +223,7 @@
 ---
 
 ### STEP_ID: S1-04 — Профилирование в `core/evaluator.py`, CLI-бенчмарк `scripts/benchmark.py` (100k строк) и unit-тесты
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S1-03)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `core/evaluator.py`
   - `scripts/benchmark.py`
