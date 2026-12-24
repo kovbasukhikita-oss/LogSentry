@@ -24,6 +24,7 @@ from sklearn.metrics import f1_score
 from core.database import PRESET_QUERIES, LogDatabase
 from core.detector import AnomalyDetector
 from core.evaluator import run_benchmark
+from core.mitre import MITRE_NONE_PLACEHOLDER, get_runbook_mitre_techniques
 from core.parser import parse_logs
 from generator.log_generator import generate_logs_with_ground_truth
 
@@ -928,7 +929,7 @@ with tab_radar:
         with f_col2:
             search_query = st.text_input(
                 "Search",
-                placeholder="🔍 Поиск по IP, сервису, классификации или сообщению...",
+                placeholder="🔍 Поиск по IP, сервису, классификации, MITRE или сообщению...",
                 label_visibility="collapsed",
                 key="feed_search_input",
             )
@@ -942,6 +943,9 @@ with tab_radar:
                 feed["message"].str.contains(q, case=False, na=False)
                 | feed["service"].str.contains(q, case=False, na=False)
                 | feed["anomaly_reason"].str.contains(q, case=False, na=False)
+                | feed["mitre_id"].astype(str).str.contains(q, case=False, na=False)
+                | feed["mitre_technique"].astype(str).str.contains(q, case=False, na=False)
+                | feed["mitre_tactic"].astype(str).str.contains(q, case=False, na=False)
             )
             feed = feed[mask_q]
 
@@ -957,6 +961,10 @@ with tab_radar:
                 "Z-Score": feed["z_score"].round(2),
                 "IForest Score": feed["anomaly_score"].round(1),
                 "Classification": feed["anomaly_reason"].astype(str),
+                "MITRE ATT&CK": (
+                    feed["mitre_id"].astype(str) + " · " + feed["mitre_technique"].astype(str)
+                ),
+                "MITRE Tactic": feed["mitre_tactic"].astype(str),
                 "Raw Log Message": feed["message"].astype(str),
             }
         )
@@ -976,6 +984,8 @@ with tab_radar:
                     "IForest Score", min_value=0, max_value=100, format="%.1f", width=120
                 ),
                 "Classification": st.column_config.TextColumn("Classification", width=260),
+                "MITRE ATT&CK": st.column_config.TextColumn("MITRE ATT&CK", width=240),
+                "MITRE Tactic": st.column_config.TextColumn("MITRE Tactic", width=145),
                 "Raw Log Message": st.column_config.TextColumn("Raw Log Message", width=520),
             },
         )
@@ -1173,8 +1183,65 @@ with tab_runbooks:
             unsafe_allow_html=True,
         )
 
+        mitre_cov_src = df_anom_rb[
+            (df_anom_rb["mitre_id"].astype(str) != MITRE_NONE_PLACEHOLDER)
+            & (df_anom_rb["mitre_technique"].astype(str) != MITRE_NONE_PLACEHOLDER)
+        ]
+        if not mitre_cov_src.empty:
+            mitre_cov = (
+                mitre_cov_src.groupby(
+                    ["mitre_id", "mitre_technique", "mitre_tactic"],
+                    dropna=False,
+                )
+                .size()
+                .reset_index(name="Events")
+                .rename(
+                    columns={
+                        "mitre_id": "Technique ID",
+                        "mitre_technique": "Technique",
+                        "mitre_tactic": "Tactic",
+                    }
+                )
+                .sort_values("Events", ascending=False)
+            )
+            st.markdown(
+                "<div class='soc-section'>MITRE ATT&amp;CK Coverage</div>",
+                unsafe_allow_html=True,
+            )
+            st.dataframe(
+                mitre_cov,
+                use_container_width=True,
+                hide_index=True,
+                height=min(240, 38 + 35 * len(mitre_cov)),
+                column_config={
+                    "Technique ID": st.column_config.TextColumn("Technique ID", width=130),
+                    "Technique": st.column_config.TextColumn("Technique", width=280),
+                    "Tactic": st.column_config.TextColumn("Tactic", width=170),
+                    "Events": st.column_config.NumberColumn("Events", width=90, format="%d"),
+                },
+            )
+
+    def _format_runbook_mitre_tags(runbook_key: str) -> str:
+        techniques = get_runbook_mitre_techniques(runbook_key)
+        if not techniques:
+            return ""
+        tags = []
+        for tech in techniques:
+            label = html.escape(
+                f"{tech.technique_id} · {tech.technique_name} ({tech.tactic})"
+            )
+            tags.append(
+                f"<span style='display:inline-block; font-family:{_FONT_MONO}; "
+                f"font-size:0.72rem; color:{PALETTE['cyan']}; "
+                f"border:1px solid {PALETTE['border']}; "
+                f"background:{PALETTE['bg']}; border-radius:4px; "
+                f"padding:2px 7px; margin:6px 6px 0 0;'>{label}</span>"
+            )
+        return f"<div style='margin-top:4px;'>{''.join(tags)}</div>"
+
     auth_badge = "<span class='badge badge-high'>HIGH</span>" if has_brute else "<span class='badge badge-ok'>CLEAR</span>"
     auth_count = int(df_anom_rb["status_code"].isin([401, 403]).sum())
+    auth_mitre_html = _format_runbook_mitre_tags("AUTH-01")
     st.markdown(
         f"<div class='incident-card' style='border-left:3px solid {PALETTE['amber'] if has_brute else PALETTE['emerald']};'>"
         f"  <div style='display:flex; justify-content:space-between; align-items:center;'>"
@@ -1184,6 +1251,7 @@ with tab_runbooks:
         f"  <div style='font-family:{_FONT_MONO}; font-size:0.78rem; color:{PALETTE['muted']}; margin-top:4px;'>"
         f"    Detected 401/403 events: {auth_count:,}"
         f"  </div>"
+        f"  {auth_mitre_html}"
         f"</div>",
         unsafe_allow_html=True,
     )
@@ -1219,6 +1287,7 @@ with tab_runbooks:
     affected_svcs = ", ".join(sorted(db_5xx_df["service"].unique().tolist())) if not db_5xx_df.empty else "none"
     max_lat = float(db_5xx_df["response_time_ms"].max()) if not db_5xx_df.empty else 0.0
 
+    db_mitre_html = _format_runbook_mitre_tags("DB-01")
     st.markdown(
         f"<div class='incident-card' style='border-left:3px solid {PALETTE['red'] if has_db else PALETTE['emerald']};'>"
         f"  <div style='display:flex; justify-content:space-between; align-items:center;'>"
@@ -1228,6 +1297,7 @@ with tab_runbooks:
         f"  <div style='font-family:{_FONT_MONO}; font-size:0.78rem; color:{PALETTE['muted']}; margin-top:4px;'>"
         f"    Affected: {html.escape(affected_svcs)} · Max Latency: {max_lat:.1f} ms · 5xx Events: {len(db_5xx_df):,}"
         f"  </div>"
+        f"  {db_mitre_html}"
         f"</div>",
         unsafe_allow_html=True,
     )

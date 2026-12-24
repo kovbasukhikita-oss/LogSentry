@@ -200,7 +200,7 @@
 ---
 
 ### STEP_ID: S1-03 — Интеграция MITRE ATT&CK в интерфейс и SRE-ранбуки (`app.py`)
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по S1-02)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `app.py`
 - **SPEC:**

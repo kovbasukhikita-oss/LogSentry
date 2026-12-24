@@ -224,3 +224,33 @@ git commit -m "feat(mitre): add MITRE ATT&CK threat mapping module and unit test
 git add core/detector.py scripts/check_gate.py tests/test_detector.py .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "feat(detector): enrich anomalies with vectorized MITRE ATT&CK metadata and metrics (S1-02)"
 ```
+
+### [2026-12-24 19:45] HYDROGEN — STEP_ID: S1-03
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `app.py`
+- **CHANGES:**
+  - В `app.py` добавлен импорт `MITRE_NONE_PLACEHOLDER` и `get_runbook_mitre_techniques` из `core.mitre`.
+  - **Tab 1 — Detected Anomaly Feed:** в `feed_table` и `column_config` добавлены колонки `"MITRE ATT&CK"` (`mitre_id · mitre_technique`) и `"MITRE Tactic"`; текстовый фильтр `search_query` расширен на `mitre_id`, `mitre_technique` и `mitre_tactic`; обновлён placeholder поиска.
+  - **Tab 3 — SRE Runbooks:** при `not df_anom_rb.empty` добавлена сводная таблица **MITRE ATT&CK Coverage** (`Technique ID`, `Technique`, `Tactic`, `Events`, сортировка `Events DESC`, исключение `MITRE_NONE_PLACEHOLDER`).
+  - В заголовочные карточки `Runbook #AUTH-01` и `Runbook #DB-01` выведены теги MITRE ATT&CK из `get_runbook_mitre_techniques(...)` с экранированием через `html.escape` и использованием только существующих `PALETTE` и `_FONT_MONO` (строгий Air-Gapped, без внешних URL/CDN и без `dict(...)`).
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 24 passed, 2 warnings in 5.79s
+[PASS] smoke-import: verified (core.parser, core.mitre, core.detector, core.database, core.evaluator, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+
+### [2026-12-24 19:47] NEON — STEP_ID: S1-03
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (строго `app.py` + `.ai/PLAN.md`, `.ai/EXECUTION_LOG.md`), `git diff app.py` (проверен построчно), HTML/XSS (`html.escape` для всех тегов MITRE и `&amp;` в заголовке), Air-Gapped (ноль внешних URL/CDN/шрифтов/запросов), пустые состояния (защищены `df_anom_rb.empty` и `mitre_cov_src.empty`), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 24 passed`, `[PASS] smoke-import`, exit 0).
+- **NOTES:** Tab 1 (колонки `MITRE ATT&CK` / `MITRE Tactic`, расширенный поиск и CSV-экспорт) и Tab 3 (таблица `MITRE ATT&CK Coverage` + теги техник в `#AUTH-01` и `#DB-01`) реализованы чисто, строго в рамках `SPEC`. Статус `S1-03` переведён в `DONE`.
+- **NEXT_ACTION:** Зафиксировать шаг коммитом и запускать финальный шаг спринта `S1-04` (`core/evaluator.py`, `scripts/benchmark.py`, `tests/test_benchmark.py`).
+```powershell
+git add app.py .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "feat(ui): display MITRE ATT&CK tags, coverage table, and runbook mapping in dashboard (S1-03)"
+```
