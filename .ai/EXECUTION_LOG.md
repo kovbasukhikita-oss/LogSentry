@@ -121,3 +121,39 @@ git commit -m "docs: update README with MITRE ATT&CK, 100k benchmark, ELK/Splunk
 git add core/detector.py tests/test_detector.py .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "perf(detector): single-pass float32 IsolationForest, cumsum rolling, and LUT classification (M2-01)"
 ```
+
+### [2026-12-25 22:10] HYDROGEN — STEP_ID: M2-02
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `core/drain.py` (создан)
+  - `core/parser.py`
+  - `core/database.py`
+  - `scripts/check_gate.py`
+  - `tests/test_drain.py` (создан)
+  - `tests/test_parser.py`
+  - `tests/test_database.py`
+- **CHANGES:**
+  - **Pure-Python модуль `core/drain.py` (только stdlib `re`, `dataclasses`, `collections.abc`):** реализованы `LogTemplate`, `DrainParser(depth=4, sim_threshold=0.5, max_children=100, max_clusters=2000)` и `extract_log_templates()`. Включено компилированное regex-предмаскирование (`<TS>`, `<UUID>`, `<IP>`, query-параметры `?<key>=<*>`, `<HEX>` включая `0x...` / `txn_...` / длинный hex, `<NUM>`), префиксное дерево фиксированной глубины с лимитом `max_clusters`, позиционное слияние в `<*>` и двухфазная дедупликация по уникальным сообщениям с возвратом сошедшегося (`converged`) шаблона и точных суммарных счётчиков `count`.
+  - **Интеграция в `core/parser.py`:** `CANONICAL_COLUMNS` (6 колонок) и `LogParser.empty_dataframe()` сохранены без изменений; в `LogParser.parse(..., *, extract_templates: bool = True)` и `parse_logs(..., *, extract_templates: bool = True)` добавлено векторизованное обогащение строковыми `object`-колонками `template_id` и `log_template` через `pd.factorize(df["message"], sort=False)` + LUT-индексацию (включая пустой `DataFrame` и неструктурированный heuristic fallback). На 100 000 строках (`scripts/benchmark.py --records 100000 --seed 42`) `parse_time_ms` составляет **`63.8–71.1 ms`** (`< 300 ms`), пиковое ОЗУ — `21.46–21.56 MB`.
+  - **SQL-пресет и smoke-check (`core/database.py`, `scripts/check_gate.py`):** в `PRESET_QUERIES` добавлен 5-й пресет `"Top Log Templates (Drain)"` (`template_id`, `log_template`, `hits`, `anomalies`, `ORDER BY hits DESC LIMIT 25`); `"core.drain"` добавлен в `SMOKE_MODULES`. `requirements.txt` не изменялся.
+  - **Тесты (`tests/test_drain.py`, `tests/test_parser.py`, `tests/test_database.py`):** добавлены 5 unit-тестов `DrainParser` (схлопывание вариативных токенов, предмаскирование UUID/HEX/NUM/query, разделение структур и детерминированность, пустые строки и подсчёт дубликатов, лимит `max_clusters` и валидация аргументов), тест извлечения шаблонов на неструктурированных логах и пустом вводе в `test_parser.py`, а также проверка всех 5 `PRESET_QUERIES` на `detect_anomalies(parse_logs(generate_logs(...)))` в `test_database.py` без ослабления существующих тестов.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 39 passed, 2 warnings in 20.17s
+[PASS] smoke-import: verified (core.drain, core.parser, core.mitre, core.detector, core.database, core.evaluator, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+
+### [2026-12-25 22:12] NEON — STEP_ID: M2-02
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (строго 7 файлов `ALLOWED_FILES` + `.ai/EXECUTION_LOG.md`; `requirements.txt` не тронут), построчный аудит `core/drain.py`, `core/parser.py`, `core/database.py`, `scripts/check_gate.py` и тестов, Air-Gapped (только stdlib `re`/`dataclasses`/`collections.abc`, 0 сетевых вызовов), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 39 passed`, `[PASS] smoke-import` с `core.drain`, exit 0), независимый замер 100 000 строк (`python scripts/benchmark.py --records 100000 --seed 42 --scenarios mixed_storm` → `parse_time_ms = 72.3 ms`, `detect_time_ms = 1749.2 ms`, `peak_memory_mb = 21.55 MB`).
+- **NOTES:** Реализация Drain чистая и быстрая: префиксное дерево фиксированной глубины, компилированное предмаскирование (`<TS>`/`<UUID>`/`<IP>`/`<HEX>`/`<NUM>`/query), двухфазная дедупликация с чтением сошедшегося шаблона и векторизованный LUT в `LogParser._attach_templates` (`+16 ms` на 100k строк — без деградации). `CANONICAL_COLUMNS` и `empty_dataframe()` не сломаны; 5-й пресет `"Top Log Templates (Drain)"` работает. Статус `M2-02` переведён в `DONE`.
+- **NEXT_ACTION:** Зафиксировать шаг коммитом и запускать `M2-03` (`core/stream.py`, `core/responder.py`, `scripts/watch_agent.py`).
+```powershell
+git add core/drain.py core/parser.py core/database.py scripts/check_gate.py tests/test_drain.py tests/test_parser.py tests/test_database.py .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "feat(drain): add pure-Python Drain template miner, parser enrichment, and DuckDB preset (M2-02)"
+```

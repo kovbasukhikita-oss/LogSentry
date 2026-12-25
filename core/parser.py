@@ -17,6 +17,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from core.drain import DrainParser
+
 # ---------------------------------------------------------------------------
 # Compiled regex patterns for raw text log parsing
 # ---------------------------------------------------------------------------
@@ -149,7 +151,11 @@ class LogParser:
     canonical LogSentry 6-column schema."""
 
     def parse(
-        self, data: Any, filename: str | None = None
+        self,
+        data: Any,
+        filename: str | None = None,
+        *,
+        extract_templates: bool = True,
     ) -> pd.DataFrame:
         """Parse *data* and return a normalised DataFrame.
 
@@ -161,11 +167,16 @@ class LogParser:
         filename : str | None
             Optional original filename; used to infer format when the
             content itself is ambiguous.
+        extract_templates : bool
+            When ``True`` (default), enrich the returned DataFrame with
+            ``template_id`` and ``log_template`` via :class:`DrainParser`.
         """
         df = self._ingest(data, filename)
         df = self._rename_columns(df)
         df = self._ensure_columns(df)
         df = self._normalise_types(df)
+        if extract_templates:
+            df = self._attach_templates(df)
         return df
 
     # ------------------------------------------------------------------
@@ -542,6 +553,24 @@ class LogParser:
         # Keep only canonical columns (plus any extra the user may want)
         return df
 
+    @staticmethod
+    def _attach_templates(df: pd.DataFrame) -> pd.DataFrame:
+        """Attach ``template_id`` and ``log_template`` object columns using Drain."""
+        if df.empty:
+            df["template_id"] = pd.Series([], dtype="object")
+            df["log_template"] = pd.Series([], dtype="object")
+            return df
+
+        codes, uniques = pd.factorize(df["message"], sort=False)
+        unique_messages = [u if isinstance(u, str) else str(u) for u in uniques]
+        unique_ids, unique_patterns = DrainParser().extract_templates(unique_messages)
+
+        id_lut = np.array(unique_ids, dtype=object)
+        pat_lut = np.array(unique_patterns, dtype=object)
+        df["template_id"] = pd.Series(id_lut[codes], index=df.index, dtype=object)
+        df["log_template"] = pd.Series(pat_lut[codes], index=df.index, dtype=object)
+        return df
+
 
 # -----------------------------------------------------------------------
 # Module-level convenience functions
@@ -550,9 +579,14 @@ class LogParser:
 _parser = LogParser()
 
 
-def parse_logs(data: Any, filename: str | None = None) -> pd.DataFrame:
+def parse_logs(
+    data: Any,
+    filename: str | None = None,
+    *,
+    extract_templates: bool = True,
+) -> pd.DataFrame:
     """Parse *data* into a normalised LogSentry DataFrame."""
-    return _parser.parse(data, filename)
+    return _parser.parse(data, filename, extract_templates=extract_templates)
 
 
 # Alias

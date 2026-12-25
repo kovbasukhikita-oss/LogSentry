@@ -339,7 +339,7 @@
 ---
 
 ### STEP_ID: M2-02 — Универсальный парсер шаблонов (Drain-модуль `core/drain.py` + `core/parser.py` + `core/database.py`)
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по M2-01)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `core/drain.py`
   - `core/parser.py`

@@ -82,3 +82,40 @@ def test_empty_dataframe_schema() -> None:
     empty = LogParser.empty_dataframe()
     _assert_canonical_schema(empty)
     assert empty.empty
+    assert list(empty.columns) == CANONICAL_COLUMNS
+
+    parsed_empty = parse_logs("")
+    _assert_canonical_schema(parsed_empty)
+    assert parsed_empty.empty
+    assert "template_id" in parsed_empty.columns
+    assert "log_template" in parsed_empty.columns
+    assert parsed_empty["template_id"].dtype == object
+    assert parsed_empty["log_template"].dtype == object
+
+
+def test_parse_unstructured_freeform_logs_extracts_drain_templates() -> None:
+    raw_unstructured = (
+        "2026-10-15 14:22:01 Worker failed connecting to upstream 10.0.2.15:5432 retry=1 after 1200ms\n"
+        "2026-10-15 14:22:03 Worker failed connecting to upstream 10.0.2.99:5432 retry=2 after 1450ms\n"
+        "2026-10-15 14:22:05 Cache warmup completed for shard_id=7 in 18ms\n"
+    )
+    df = parse_logs(raw_unstructured, filename="custom_daemon.txt")
+    _assert_canonical_schema(df)
+    assert len(df) == 3
+    assert "template_id" in df.columns
+    assert "log_template" in df.columns
+    assert df["template_id"].dtype == object
+    assert df["log_template"].dtype == object
+
+    # First two unstructured lines collapse into the same Drain template
+    assert df["template_id"].iloc[0] == df["template_id"].iloc[1]
+    assert df["log_template"].iloc[0] == df["log_template"].iloc[1]
+    assert "<IP>" in df["log_template"].iloc[0]
+    assert df["template_id"].iloc[2] != df["template_id"].iloc[0]
+
+    # Opt-out flag omits Drain columns while keeping canonical 6 columns
+    df_no_tpl = parse_logs(
+        raw_unstructured, filename="custom_daemon.txt", extract_templates=False
+    )
+    _assert_canonical_schema(df_no_tpl)
+    assert list(df_no_tpl.columns) == CANONICAL_COLUMNS

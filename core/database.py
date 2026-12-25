@@ -73,6 +73,17 @@ WHERE z_score > 2.5
 ORDER BY z_score DESC
 LIMIT 30;
 """,
+    "Top Log Templates (Drain)": """
+SELECT
+    template_id,
+    log_template,
+    COUNT(*)                              AS hits,
+    COUNT(*) FILTER (WHERE is_anomaly)    AS anomalies
+FROM logs
+GROUP BY template_id, log_template
+ORDER BY hits DESC
+LIMIT 25;
+""",
 }
 
 

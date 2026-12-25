@@ -2,6 +2,7 @@
 
 from core.database import PRESET_QUERIES, LogDatabase
 from core.detector import detect_anomalies
+from core.parser import parse_logs
 from generator.log_generator import generate_logs
 
 
@@ -21,14 +22,33 @@ def test_duckdb_register_and_custom_sql() -> None:
 
 
 def test_duckdb_preset_queries() -> None:
-    df = detect_anomalies(generate_logs(num_records=300, scenario="mixed_storm", seed=42))
+    df = detect_anomalies(
+        parse_logs(generate_logs(num_records=300, scenario="mixed_storm", seed=42))
+    )
     db = LogDatabase()
     db.load_dataframe(df)
+
+    assert len(PRESET_QUERIES) == 5
+    assert "Top Log Templates (Drain)" in PRESET_QUERIES
 
     for name, sql in PRESET_QUERIES.items():
         res_df, _, err = db.execute_query(sql)
         assert err is None, f"Preset query '{name}' failed: {err}"
         assert res_df is not None
+
+    drain_df, _, drain_err = db.execute_query(
+        PRESET_QUERIES["Top Log Templates (Drain)"]
+    )
+    assert drain_err is None
+    assert not drain_df.empty
+    assert list(drain_df.columns) == [
+        "template_id",
+        "log_template",
+        "hits",
+        "anomalies",
+    ]
+    assert int(drain_df["hits"].sum()) == 300
+    assert drain_df["hits"].is_monotonic_decreasing
     db.close()
 
 
