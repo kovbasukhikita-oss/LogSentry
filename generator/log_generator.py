@@ -99,6 +99,9 @@ DB_STACKTRACES = [
 ]
 
 
+_DETERMINISTIC_ANCHOR_UTC = pd.Timestamp("2026-10-15T12:00:00Z")
+
+
 class LogGenerator:
     """Generates synthetic log DataFrames matching the LogSentry schema."""
 
@@ -111,11 +114,18 @@ class LogGenerator:
     ) -> None:
         self.num_records = max(num_records, 1)
         self.scenario = scenario.lower().strip()
+        self.seed = seed
         self.attack_ratio = attack_ratio
         self.rng = np.random.default_rng(seed)
         if seed is not None:
             random.seed(seed)
         self.ground_truth: list[bool] = []
+
+    def _reference_now(self) -> pd.Timestamp:
+        """Return a fixed UTC anchor when ``seed`` is set, else wall-clock UTC."""
+        if self.seed is not None:
+            return _DETERMINISTIC_ANCHOR_UTC
+        return pd.Timestamp.now(tz="UTC")
 
     # ------------------------------------------------------------------
     # Public
@@ -150,7 +160,7 @@ class LogGenerator:
 
     def _generate_normal(self) -> pd.DataFrame:
         rows: list[dict] = []
-        base_ts = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=1)
+        base_ts = self._reference_now() - pd.Timedelta(hours=1)
 
         for i in range(self.num_records):
             service = self.rng.choice(SERVICES)
@@ -201,7 +211,7 @@ class LogGenerator:
         self.num_records = saved_num
 
         anomaly_rows: list[dict] = []
-        base_ts = pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=40)
+        base_ts = self._reference_now() - pd.Timedelta(minutes=40)
 
         brute_count = 0
         db_count = 0

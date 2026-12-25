@@ -12,6 +12,8 @@ Offline-first Streamlit + Plotly dashboard implementing:
 from __future__ import annotations
 
 import html
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -25,7 +27,10 @@ from core.database import PRESET_QUERIES, LogDatabase
 from core.detector import AnomalyDetector
 from core.evaluator import run_benchmark
 from core.mitre import MITRE_NONE_PLACEHOLDER, get_runbook_mitre_techniques
-from core.parser import parse_logs
+from core.parser import LogParser, parse_logs
+from core.reporter import export_html, export_json, export_sarif
+from core.responder import SafeResponder
+from core.stream import StreamAlert
 from generator.log_generator import generate_logs_with_ground_truth
 
 # ====================================================================
@@ -579,7 +584,7 @@ with st.sidebar:
               <span style="font-size:1.25rem;">🛡️</span>
               <span class="sb-brand-name">LogSentry</span>
             </div>
-            <span class="sb-brand-ver">v1.2.0-airgap</span>
+            <span class="sb-brand-ver">v2.1.0-airgap</span>
           </div>
           <span class="sb-airgap-pill">● AIR-GAPPED MODE (OFFLINE)</span>
         </div>
@@ -612,6 +617,7 @@ with st.sidebar:
                     seed=42,
                     attack_ratio=attack_ratio,
                 )
+                raw = LogParser._attach_templates(raw)
             st.session_state["df_raw"] = raw
             st.session_state["y_true"] = y_true
             st.session_state["df_enriched"] = None
@@ -669,10 +675,10 @@ st.markdown(
     <div class="soc-header">
       <div>
         <div class="soc-header-title">LogSentry // Security Operations &amp; Telemetry</div>
-        <div class="soc-header-sub">Hybrid MAD Z-Score &amp; 7-Feature Isolation Forest Anomaly Detection Pipeline</div>
+        <div class="soc-header-sub">Hybrid MAD Z-Score, 11-Feature Isolation Forest, Drain Templates &amp; MITRE ATT&amp;CK</div>
       </div>
       <div class="soc-header-badges">
-        <span class="pill-pytest">✓ 12/12 pytest passing</span>
+        <span class="pill-pytest">✓ CI &amp; Quality Gate</span>
         <span class="pill-egress">Zero Cloud Egress</span>
       </div>
     </div>
@@ -728,6 +734,8 @@ if y_true_raw is not None and len(y_true_raw) == len(st.session_state["df_raw"])
     y_true_filtered = y_true_arr[df_raw.index.to_numpy()]
 
 df_raw_reset = df_raw.reset_index(drop=True)
+if "template_id" not in df_raw_reset.columns or "log_template" not in df_raw_reset.columns:
+    df_raw_reset = LogParser._attach_templates(df_raw_reset)
 detector = AnomalyDetector(z_threshold=z_threshold, contamination=contamination)
 df: pd.DataFrame = detector.detect(df_raw_reset)
 st.session_state["df_enriched"] = df
@@ -929,7 +937,7 @@ with tab_radar:
         with f_col2:
             search_query = st.text_input(
                 "Search",
-                placeholder="🔍 Поиск по IP, сервису, классификации, MITRE или сообщению...",
+                placeholder="🔍 Поиск по IP, сервису, классификации, MITRE, шаблону Drain или сообщению...",
                 label_visibility="collapsed",
                 key="feed_search_input",
             )
@@ -946,6 +954,8 @@ with tab_radar:
                 | feed["mitre_id"].astype(str).str.contains(q, case=False, na=False)
                 | feed["mitre_technique"].astype(str).str.contains(q, case=False, na=False)
                 | feed["mitre_tactic"].astype(str).str.contains(q, case=False, na=False)
+                | feed["template_id"].astype(str).str.contains(q, case=False, na=False)
+                | feed["log_template"].astype(str).str.contains(q, case=False, na=False)
             )
             feed = feed[mask_q]
 
@@ -960,6 +970,7 @@ with tab_radar:
                 "Latency (ms)": feed["response_time_ms"].round(1),
                 "Z-Score": feed["z_score"].round(2),
                 "IForest Score": feed["anomaly_score"].round(1),
+                "Template ID": feed["template_id"].astype(str),
                 "Classification": feed["anomaly_reason"].astype(str),
                 "MITRE ATT&CK": (
                     feed["mitre_id"].astype(str) + " · " + feed["mitre_technique"].astype(str)
@@ -983,6 +994,7 @@ with tab_radar:
                 "IForest Score": st.column_config.ProgressColumn(
                     "IForest Score", min_value=0, max_value=100, format="%.1f", width=120
                 ),
+                "Template ID": st.column_config.TextColumn("Template ID", width=105),
                 "Classification": st.column_config.TextColumn("Classification", width=260),
                 "MITRE ATT&CK": st.column_config.TextColumn("MITRE ATT&CK", width=240),
                 "MITRE Tactic": st.column_config.TextColumn("MITRE Tactic", width=145),
@@ -990,11 +1002,76 @@ with tab_radar:
             },
         )
 
-        st.download_button(
-            "⬇ Экспорт аномалий (CSV)",
-            data=feed.to_csv(index=False).encode("utf-8"),
-            file_name="logsentry_anomalies.csv",
-            mime="text/csv",
+        exp_c1, exp_c2, exp_c3, exp_c4 = st.columns(4)
+        with exp_c1:
+            st.download_button(
+                "⬇ Экспорт аномалий (CSV)",
+                data=feed.to_csv(index=False).encode("utf-8"),
+                file_name="logsentry_anomalies.csv",
+                mime="text/csv",
+                use_container_width=True,
+                key="dl_feed_csv",
+            )
+        with exp_c2:
+            st.download_button(
+                "⬇ Отчёт инцидента (JSON)",
+                data=export_json(df_plot).encode("utf-8"),
+                file_name="logsentry_incident_report.json",
+                mime="application/json",
+                use_container_width=True,
+                key="dl_rep_json",
+            )
+        with exp_c3:
+            st.download_button(
+                "⬇ Отчёт инцидента (HTML)",
+                data=export_html(df_plot).encode("utf-8"),
+                file_name="logsentry_incident_report.html",
+                mime="text/html",
+                use_container_width=True,
+                key="dl_rep_html",
+            )
+        with exp_c4:
+            st.download_button(
+                "⬇ Отчёт SecOps (SARIF 2.1)",
+                data=export_sarif(df_plot).encode("utf-8"),
+                file_name="logsentry_incident_report.sarif.json",
+                mime="application/sarif+json",
+                use_container_width=True,
+                key="dl_rep_sarif",
+            )
+
+    # ── Log Templates (Drain) Summary ──
+    if "template_id" in df_plot.columns and "log_template" in df_plot.columns:
+        st.markdown("<div class='soc-section'>Log Templates (Drain)</div>", unsafe_allow_html=True)
+        tpl_summary = (
+            df_plot.groupby(["template_id", "log_template"], dropna=False)
+            .agg(
+                Hits=("is_anomaly", "size"),
+                Anomalies=("is_anomaly", "sum"),
+            )
+            .reset_index()
+            .rename(
+                columns={
+                    "template_id": "Template ID",
+                    "log_template": "Log Template",
+                }
+            )
+        )
+        tpl_summary["Anomalies"] = tpl_summary["Anomalies"].astype("int64")
+        tpl_summary = tpl_summary.sort_values(
+            ["Hits", "Template ID"], ascending=[False, True]
+        ).head(25)
+        st.dataframe(
+            tpl_summary,
+            use_container_width=True,
+            hide_index=True,
+            height=min(280, 42 + 35 * len(tpl_summary)),
+            column_config={
+                "Template ID": st.column_config.TextColumn("Template ID", width=120),
+                "Log Template": st.column_config.TextColumn("Log Template", width=580),
+                "Hits": st.column_config.NumberColumn("Hits", width=95, format="%d"),
+                "Anomalies": st.column_config.NumberColumn("Anomalies", width=110, format="%d"),
+            },
         )
 
 
@@ -1337,6 +1414,122 @@ with tab_runbooks:
             language="bash",
         )
 
+    # ── Safe Responder (Dry-Run Preview) & Watch Agent Status ──
+    st.markdown(
+        "<div class='soc-section'>Safe Responder (Dry-Run Preview) &amp; Watch Agent Status</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<div class='incident-card' style='border-left:3px solid {PALETTE['cyan']};'>"
+        f"  <span class='badge badge-ok'>DRY-RUN ONLY</span>"
+        f"  <span class='badge badge-high' style='margin-left:6px;'>WEBHOOK: DISABLED (AIR-GAPPED)</span>"
+        f"  <div style='font-family:{_FONT_MONO}; font-size:0.78rem; color:{PALETTE['muted']}; margin-top:6px;'>"
+        f"    SafeResponder генерирует рекомендации без вызова subprocess и без сетевых запросов."
+        f"  </div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    if not df_anom_rb.empty:
+        preview_alerts: list[StreamAlert] = []
+        for row in df_anom_rb.head(200).to_dict(orient="records"):
+            ts_val = row["timestamp"]
+            ts_str = ts_val.isoformat() if hasattr(ts_val, "isoformat") else str(ts_val)
+            preview_alerts.append(
+                StreamAlert(
+                    timestamp=ts_str,
+                    service=str(row["service"]),
+                    status_code=int(row["status_code"]),
+                    response_time_ms=float(row["response_time_ms"]),
+                    anomaly_score=float(row["anomaly_score"]),
+                    anomaly_reason=str(row["anomaly_reason"]),
+                    mitre_id=str(row["mitre_id"]),
+                    mitre_technique=str(row["mitre_technique"]),
+                    mitre_tactic=str(row["mitre_tactic"]),
+                    template_id=str(row.get("template_id", "TPL-0000")),
+                    message=str(row["message"]),
+                )
+            )
+        preview_actions = SafeResponder(dry_run=True).plan_actions(preview_alerts)
+        if preview_actions:
+            actions_df = pd.DataFrame(
+                [
+                    {
+                        "Runbook": act.runbook_id,
+                        "MITRE": act.mitre_id,
+                        "Target": act.target,
+                        "Status": act.status,
+                        "Recommended Command (Dry-Run)": act.command,
+                    }
+                    for act in preview_actions
+                ]
+            )
+            st.dataframe(
+                actions_df,
+                use_container_width=True,
+                hide_index=True,
+                height=min(250, 42 + 35 * len(actions_df)),
+            )
+
+    watch_state_input = st.text_input(
+        "Путь к JSON-снимку Watch Agent (--state-output)",
+        value="watch_status.json",
+        placeholder="watch_status.json",
+        key="watch_state_path_input",
+    )
+    watch_state_path = Path(watch_state_input.strip()) if watch_state_input.strip() else None
+
+    if watch_state_path is not None and watch_state_path.is_file():
+        try:
+            snap = json.loads(watch_state_path.read_text(encoding="utf-8"))
+            if not isinstance(snap, dict):
+                raise ValueError("JSON state root must be an object")
+            w_status = html.escape(str(snap.get("status", "unknown")).upper())
+            w_file = html.escape(str(snap.get("watched_file", "—")))
+            w_lines = int(snap.get("processed_lines", 0))
+            w_alerts = int(snap.get("total_alerts", 0))
+            w_actions = int(snap.get("total_actions", 0))
+            w_poll = html.escape(str(snap.get("last_poll_utc", "—")))
+            st.markdown(
+                f"<div class='incident-card' style='border-left:3px solid {PALETTE['emerald']};'>"
+                f"  <span class='badge badge-ok'>AGENT: {w_status}</span>"
+                f"  <div style='font-family:{_FONT_MONO}; font-size:0.80rem; color:{PALETTE['text']}; margin-top:6px;'>"
+                f"    File: {w_file} · Processed Lines: {w_lines:,} · Total Alerts: {w_alerts:,} "
+                f"· Dry-Run Actions: {w_actions:,}"
+                f"  </div>"
+                f"  <div style='font-family:{_FONT_MONO}; font-size:0.74rem; color:{PALETTE['muted']}; margin-top:3px;'>"
+                f"    Last Poll (UTC): {w_poll}"
+                f"  </div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+            recent_acts = snap.get("recent_actions")
+            if isinstance(recent_acts, list) and recent_acts:
+                st.dataframe(
+                    pd.DataFrame(recent_acts),
+                    use_container_width=True,
+                    hide_index=True,
+                    height=min(220, 42 + 35 * len(recent_acts)),
+                )
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            st.markdown(
+                f"<div class='incident-card' style='border-left:3px solid {PALETTE['red']};'>"
+                f"  <span class='badge badge-critical'>STATE READ ERROR</span>"
+                f"  <div style='font-family:{_FONT_MONO}; font-size:0.78rem; color:#FCA5A5; margin-top:6px;'>"
+                f"    {html.escape(str(exc))}"
+                f"  </div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+    else:
+        st.caption(
+            "Локальный снимок агента не найден. Для фонового мониторинга растущего лог-файла запустите:"
+        )
+        st.code(
+            "python scripts/watch_agent.py --file <path> --state-output watch_status.json",
+            language="bash",
+        )
+
 
 # ====================================================================
 # TAB 4 — DuckDB SQL Workbench
@@ -1394,7 +1587,7 @@ with tab_sql:
                     mime="text/csv",
                 )
 
-    with st.expander("📋 Схема виртуальной таблицы `logs` (11 колонок)"):
+    with st.expander("📋 Схема виртуальной таблицы `logs` (16 колонок)"):
         schema_df = pd.DataFrame(
             {
                 "Колонка": [
@@ -1404,11 +1597,16 @@ with tab_sql:
                     "status_code",
                     "response_time_ms",
                     "message",
+                    "template_id",
+                    "log_template",
                     "z_score",
                     "iforest_pred",
                     "anomaly_score",
                     "is_anomaly",
                     "anomaly_reason",
+                    "mitre_id",
+                    "mitre_technique",
+                    "mitre_tactic",
                 ],
                 "Тип DuckDB": [
                     "TIMESTAMPTZ",
@@ -1417,10 +1615,15 @@ with tab_sql:
                     "BIGINT",
                     "DOUBLE",
                     "VARCHAR",
+                    "VARCHAR",
+                    "VARCHAR",
                     "DOUBLE",
                     "BIGINT",
                     "DOUBLE",
                     "BOOLEAN",
+                    "VARCHAR",
+                    "VARCHAR",
+                    "VARCHAR",
                     "VARCHAR",
                 ],
                 "Назначение": [
@@ -1430,11 +1633,16 @@ with tab_sql:
                     "HTTP-код ответа",
                     "Задержка ответа (мс)",
                     "Текст события, URI или стектрейс",
+                    "Идентификатор шаблона Drain (TPL-XXXX)",
+                    "Нормализованный шаблон сообщения Drain",
                     "Grouped Robust Z-Score (MAD)",
                     "1 = норма, -1 = аномалия (IF)",
                     "Нормализованный балл 0.0–100.0",
                     "Итоговый флаг аномалии",
                     "Категория инцидента",
+                    "Код техники MITRE ATT&CK",
+                    "Название техники MITRE ATT&CK",
+                    "Тактика MITRE ATT&CK",
                 ],
             }
         )

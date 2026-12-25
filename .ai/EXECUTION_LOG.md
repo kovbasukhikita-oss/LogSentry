@@ -157,3 +157,92 @@ git commit -m "perf(detector): single-pass float32 IsolationForest, cumsum rolli
 git add core/drain.py core/parser.py core/database.py scripts/check_gate.py tests/test_drain.py tests/test_parser.py tests/test_database.py .ai/PLAN.md .ai/EXECUTION_LOG.md
 git commit -m "feat(drain): add pure-Python Drain template miner, parser enrichment, and DuckDB preset (M2-02)"
 ```
+
+### [2026-12-25 22:22] HYDROGEN — STEP_ID: M2-03+M2-04
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `core/stream.py` (создан, M2-03)
+  - `core/responder.py` (создан, M2-03)
+  - `scripts/watch_agent.py` (создан, M2-03)
+  - `scripts/check_gate.py` (M2-03)
+  - `tests/test_stream_responder.py` (создан, M2-03)
+  - `app.py` (M2-04)
+  - `Dockerfile` (M2-04)
+  - `.dockerignore` (M2-04)
+  - `tests/test_e2e_v2.py` (создан, M2-04)
+  - `.ai/ARCHITECTURE.md` (M2-04)
+  - `README.md` (M2-04)
+- **CHANGES:**
+  - **M2-03 — Потоковый мониторинг и безопасное реагирование (`core/stream.py`, `core/responder.py`, `scripts/watch_agent.py`):** реализован кроссплатформенный `FileTailer` с байтовым `offset`, буферизацией неполных строк без `\n`, поддержкой `\r\n`/`\n` и авто-сбросом при ротации/усечении (`file_size < offset`); `StreamWindowProcessor` с ограниченным буфером `O(window_size)` и выдачей `StreamAlert` строго по новым строкам батча; `SafeResponder` жёстко в `dry_run=True` (без `subprocess`, `PermissionError` при `dry_run=False` без `allow_live_execution=True`, защита от command injection по `^[A-Za-z0-9_.-]+$`, JSONL-аудит); Air-Gapped `WebhookNotifier(enabled=False)` (строго `http://`/`https://` при явном включении); CLI `scripts/watch_agent.py` с атомарной записью `--state-output` через `tempfile` + `os.replace`. Модули `core.stream` и `core.responder` добавлены в `SMOKE_MODULES`; покрыто 5 тестами в `tests/test_stream_responder.py`.
+  - **M2-04 — UI-интеграция в `app.py`:** гарантировано обогащение Drain-шаблонами как для загруженных файлов, так и для синтетического потока (без нарушения индекса `y_true`); в **Tab 1** добавлена колонка `Template ID`, расширен поиск на `template_id`/`log_template` и добавлена сводная панель **Log Templates (Drain)** (топ-25 по `Hits DESC`); в **Tab 3** добавлен блок **Safe Responder (Dry-Run Preview) & Watch Agent Status** с бейджами `DRY-RUN ONLY` / `WEBHOOK: DISABLED (AIR-GAPPED)`, живым превью `SafeResponder(dry_run=True)` и чтением локального JSON-снимка `watch_agent.py` (все динамические поля экранированы через `html.escape`, 0 внешних URL/CDN); в **Tab 4** обновлена схема таблицы `logs` (16 колонок).
+  - **M2-04 — Docker и сквозной E2E-тест (`Dockerfile`, `.dockerignore`, `tests/test_e2e_v2.py`):** в `Dockerfile` зафиксирован `STREAMLIT_BROWSER_GATHER_USAGE_STATS=false` и директория `scripts/`; в `.dockerignore` снято глобальное исключение `scripts/` (исключён только `scripts/check_gate.py`, сохранены исключения `.ai/`, `.agent/`, `tests/`, `.git/`), чтобы `scripts/watch_agent.py` и `scripts/benchmark.py` были доступны в контейнере. На хост-машине `docker` CLI не установлен (`DOCKER_CLI=NOT_INSTALLED`) — выполнена статическая проверка `Dockerfile` и `.dockerignore`. Добавлен `tests/test_e2e_v2.py` (полный проход смешанных логов без моков ядра: `parse_logs` + Drain → `AnomalyDetector` + MITRE → `LogDatabase` 5 пресетов → `FileTailer` + `StreamWindowProcessor` → `SafeResponder` + `WebhookNotifier`).
+  - **M2-04 — Финальный замер 100k (строго 1 запуск) и документация v2.0 (`.ai/ARCHITECTURE.md`, `README.md`):** выполнен единичный контрольный запуск `python scripts/benchmark.py --records 100000 --seed 42` с активным Drain-майнингом и оптимизированным ML-ядром; актуальная архитектура, новые разделы Drain / Watch Agent & Safe Responder и таблица сравнения **v1.0 vs v2.0** внесены в `.ai/ARCHITECTURE.md` и `README.md`. `requirements.txt` и существующие тесты не трогались.
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 45 passed, 2 warnings in 15.91s
+[PASS] smoke-import: verified (core.drain, core.parser, core.mitre, core.detector, core.database, core.evaluator, core.stream, core.responder, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+- **FINAL V2.0 BENCHMARK (single run: `python scripts/benchmark.py --records 100000 --seed 42`, exit 0):**
+```markdown
+| Scenario | Records | Method | Precision | Recall | F1-Score | Parse (ms) | Detect (ms) | Peak RAM (MB) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| `brute_force_401` | 100,000 | Baseline MAD Z-Score | 0.0000 | 0.0000 | 0.0000 | 78.9 | 2043.5 | 21.56 |
+| `brute_force_401` | 100,000 | Hybrid LogSentry | 0.8993 | 0.9837 | 0.9396 | 78.9 | 2043.5 | 21.56 |
+| `db_pool_leak_500` | 100,000 | Baseline MAD Z-Score | 0.9386 | 1.0000 | 0.9683 | 66.6 | 1784.7 | 21.48 |
+| `db_pool_leak_500` | 100,000 | Hybrid LogSentry | 0.9216 | 1.0000 | 0.9592 | 66.6 | 1784.7 | 21.48 |
+| `mixed_storm` | 100,000 | Baseline MAD Z-Score | 0.8666 | 0.5000 | 0.6341 | 76.6 | 1964.7 | 21.46 |
+| `mixed_storm` | 100,000 | Hybrid LogSentry | 0.9285 | 1.0000 | 0.9629 | 76.6 | 1964.7 | 21.46 |
+```
+
+### [2026-12-25 22:25] NEON — STEP_ID: M2-03+M2-04
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (строго 11 файлов `ALLOWED_FILES` + `.ai/EXECUTION_LOG.md`; `requirements.txt` не тронут, временных файлов нет), аудит безопасности (grep по `core/responder.py`, `core/stream.py`, `scripts/watch_agent.py` — ноль `subprocess`/`os.system`/`eval`/`exec`), построчная проверка `FileTailer` (ротация + неполные строки), `StreamWindowProcessor` (ограниченное окно `O(window_size)` без дубликатов алертов), `SafeResponder` (строгий `dry_run=True`, `PermissionError` без `allow_live_execution=True`, защита от инъекций), `WebhookNotifier` (`enabled=False` по умолчанию, запрет не-HTTP(S) схем), `watch_agent.py` (атомарный `write_atomic_json` через `tempfile` + `os.fsync` + `os.replace`), `app.py` (Drain-шаблоны, превью `SafeResponder`, статус `watch_agent`, полный `html.escape`, 0 внешних URL/CDN), `Dockerfile`/`.dockerignore` (исключены `.git`, `.ai`, `.agent`, `tests`, кэши; оставлены runtime CLI-скрипты), `tests/test_stream_responder.py` + `tests/test_e2e_v2.py` (реальный сквозной пайплайн без моков, старые тесты не ослаблены), `.ai/ARCHITECTURE.md` и `README.md` (актуальны, честная таблица v1 vs v2), `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 45 passed`, `[PASS] smoke-import` все 10 модулей, exit 0).
+- **NOTES:** Все требования M2-03 и M2-04 выполнены полностью и чисто. Статусы `M2-03` и `M2-04` переведены в `DONE`. **Спринт 2 (`M2-01`–`M2-04`, LogSentry v2.0) полностью завершён.**
+- **NEXT_ACTION:** Зафиксировать финальный релизный коммит LogSentry v2.0.
+```powershell
+git add core/stream.py core/responder.py scripts/watch_agent.py scripts/check_gate.py tests/test_stream_responder.py app.py Dockerfile .dockerignore tests/test_e2e_v2.py .ai/ARCHITECTURE.md README.md .ai/PLAN.md .ai/EXECUTION_LOG.md
+git commit -m "feat(v2): add streaming watch agent, dry-run responder, UI/Docker integration, E2E tests, and v2.0 docs (M2-03, M2-04)"
+```
+
+### [2026-12-25 22:40] HYDROGEN — STEP_ID: V2.1
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `core/parser.py`
+  - `core/reporter.py` (создан)
+  - `generator/log_generator.py`
+  - `app.py`
+  - `scripts/check_gate.py`
+  - `.github/workflows/ci.yml`
+  - `README.md`
+  - `tests/test_v21_secops.py` (создан)
+- **CHANGES:**
+  - **Усиление продакшн-парсера и `0 warnings` (`core/parser.py`):** в `_match_nginx` добавлено извлечение `bytes` и `user_agent` (включая `-`) в `message` и локаленезависимая конвертация дат `[10/Oct/2026:13:55:36 +0000]` в ISO-8601 UTC; в Syslog RFC-3164/5424 добавлено декодирование `<PRI>` (`severity = pri % 8`: `0–2 → CRITICAL`, `3 → ERROR`, `4 → WARN`, `5–6 → INFO`, `7 → DEBUG`) как fallback и детерминированная конвертация дат RFC-3164 в ISO UTC; в `_COLUMN_ALIASES` и `_rename_columns` добавлены `client_ip`, `remote_addr`, `ip` (→ `service`) с построчным coalesce без дублирования колонок на гетерогенном JSONL; быстрый `format="ISO8601"` путь в `_normalise_types` полностью устранил оба `UserWarning` (`50 passed in 16.50s`, `0 warnings`, `parse_time_ms = 70.0 ms` на 100k строк).
+  - **Экспорт SecOps-отчётов (`core/reporter.py`, `app.py`, `scripts/check_gate.py`):** создан pure-Python модуль `core/reporter.py` (только stdlib + `core.mitre`/`core.responder`/`core.stream`) с функциями `export_json()`, `export_html()` (самодостаточный Air-Gapped HTML со встроенным CSS, строгим `html.escape` и нулём внешних `http://`/`https://` ссылок) и `export_sarif()` (валидный OASIS SARIF v2.1.0 с правилами MITRE ATT&CK и `results`). В `app.py` добавлены кнопки скачивания JSON / HTML / SARIF отчётов и обновлён статический бейдж заголовка на `✓ CI & Quality Gate` (`v2.1.0-airgap`); `"core.reporter"` включён в `SMOKE_MODULES`.
+  - **100% детерминизм генератора и единый CI (`generator/log_generator.py`, `.github/workflows/ci.yml`, `README.md`):** при `seed is not None` генератор использует фиксированный якорь `2026-10-15T12:00:00Z` вместо `pd.Timestamp.now(tz="UTC")` (при `seed is None` сохранён `now`); GitHub Actions CI переведён на установку `pytest ruff` и запуск `python scripts/check_gate.py` (Python 3.11, `ubuntu-latest`); обновлён `README.md` под v2.1.
+  - **Тесты (`tests/test_v21_secops.py`):** добавлены 5 тестов (Nginx `bytes`/`ua`/UTC без warnings, Syslog `<PRI>` fallback RFC-3164/5424 без warnings, гетерогенный JSONL `client_ip`/`remote_addr`/`duration_ms`, экспорт JSON / XSS-safe Air-Gapped HTML / SARIF v2.1.0 и 100% побайтовый детерминизм `generate_logs_with_ground_truth` + `evaluate_detector`).
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 50 passed in 16.50s
+[PASS] smoke-import: verified (core.drain, core.parser, core.mitre, core.detector, core.database, core.evaluator, core.stream, core.responder, core.reporter, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+
+### [2026-12-25 22:43] NEON — STEP_ID: V2.1
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (строго разрешённые файлы `V2.1` + ранее одобренные незакоммиченные `M2-03+M2-04`; `requirements.txt` не изменён, временных файлов нет), построчный аудит `core/parser.py`, `core/reporter.py`, `generator/log_generator.py`, `app.py`, `scripts/check_gate.py`, `.github/workflows/ci.yml`, `README.md`, `tests/test_v21_secops.py`, независимый прогон `python scripts/check_gate.py` (`[PASS] ruff`, `[PASS] pytest: 50 passed`, `[PASS] smoke-import` все 11 модулей, exit 0) и `python -m pytest -q` (`50 passed in 16.50s`, **0 warnings**).
+- **NOTES:** Парсер усилен чисто (Nginx `bytes`/`ua`/UTC, Syslog `<PRI>` fallback и RFC-3164 UTC, JSONL `client_ip`/`remote_addr` с coalesce без коллизий колонок, `0 warnings`); `core/reporter.py` строго pure-Python Air-Gapped (`html.escape` с `quote=True`, 0 внешних URL/CDN, валидный SARIF v2.1.0); генератор 100% детерминирован при `seed != None` и сохраняет `now()` при `seed=None`; CI ставит `pytest ruff` и гоняет `check_gate.py`; CI-бейдж в `README.md` без дублирования. Готово к релизу **`v2.1.0`**.
+- **NEXT_ACTION:** Зафиксировать все одобренные изменения (`M2-03`, `M2-04`, `V2.1`) коммитом и поставить тег `v2.1.0`.
+```powershell
+git add core/stream.py core/responder.py core/reporter.py core/parser.py generator/log_generator.py scripts/watch_agent.py scripts/check_gate.py tests/test_stream_responder.py tests/test_e2e_v2.py tests/test_v21_secops.py app.py Dockerfile .dockerignore .github/workflows/ci.yml .ai/ARCHITECTURE.md .ai/PLAN.md .ai/EXECUTION_LOG.md README.md
+git commit -m "feat(v2.1): release LogSentry v2.1.0 (streaming agent, dry-run responder, SecOps JSON/HTML/SARIF reports, parser hardening, deterministic seed, CI gate)"
+git tag -a v2.1.0 -m "Release LogSentry v2.1.0"
+```

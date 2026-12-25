@@ -29,10 +29,11 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# --- Local docs, scripts & archives ---
+# --- Local docs, tests & host-only launchers ---
+# Note: scripts/benchmark.py and scripts/watch_agent.py are intentionally included
 docs/
 tests/
-scripts/
+scripts/check_gate.py
 START_LOGSENTRY.bat
 *.zip
 *.log

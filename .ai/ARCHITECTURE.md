@@ -1,16 +1,16 @@
-# LogSentry — Архитектура системы (Actual State)
+# LogSentry v2.0 — Архитектура системы (Actual State)
 
 ## 1. Актуальный стек
-- **Язык и рантайм:** Python 3.11+ (базовый образ Docker `python:3.11-slim`, CI в `.github/workflows/ci.yml` на `ubuntu-latest` / Python 3.11; локально проверено на Python 3.14.7).
-- **Зависимости (`requirements.txt`):**
+- **Язык и рантайм:** Python 3.11+ (базовый образ Docker `python:3.11-slim`, CI в `.github/workflows/ci.yml` на `ubuntu-latest` / Python 3.11; локально проверено на Python 3.14).
+- **Зависимости (`requirements.txt` — строго 6 пакетов, 0 платных/облачных SDK):**
   - `streamlit>=1.32.0` — веб-интерфейс SOC/SRE-консоли
   - `plotly>=5.19.0` — интерактивные графики и тепловые/временные визуализации
   - `pandas>=2.1.0` — табличная обработка и нормализация логов
-  - `numpy>=1.26.0` — векторизованные расчёты (медиана, MAD, перцентили, признаки)
-  - `scikit-learn>=1.4.0` — `IsolationForest` и метрики (`precision_score`, `recall_score`, `f1_score`, `confusion_matrix`)
-  - `duckdb>=0.10.0` — in-memory SQL-движок аналитики
-- **Тестирование и качество:** `pytest` (`python -m pytest -q`, 12 unit-тестов); опциональный линтер `ruff` (через `scripts/check_gate.py`).
-- **Контейнеризация:** `Dockerfile`, `docker-compose.yml` (порт `8501`, `STREAMLIT_BROWSER_GATHER_USAGE_STATS=false`).
+  - `numpy>=1.26.0` — векторизованные расчёты (медиана, MAD, `np.cumsum`, LUT-индексация, `float32`-признаки)
+  - `scikit-learn>=1.4.0` — однопроходный `IsolationForest` и метрики (`precision_score`, `recall_score`, `f1_score`, `confusion_matrix`)
+  - `duckdb>=0.10.0` — in-memory SQL-движок аналитики (`:memory:`)
+- **Тестирование и качество:** `pytest` (`python -m pytest -q`, 45 unit/CLI/E2E-тестов) + зафиксированный профиль `ruff` в `pyproject.toml` (единый шлюз `python scripts/check_gate.py`).
+- **Контейнеризация:** `Dockerfile`, `.dockerignore`, `docker-compose.yml` (порт `8501`, `STREAMLIT_BROWSER_GATHER_USAGE_STATS=false`, включены CLI-утилиты `scripts/benchmark.py` и `scripts/watch_agent.py`).
 
 ---
 
@@ -18,75 +18,82 @@
 
 ```text
 LogSentry/
-├── app.py                      # Streamlit SOC/SRE-дашборд, KPI, Plotly-графики, Runbooks, SQL Workbench
+├── app.py                      # Streamlit SOC/SRE-дашборд v2.0 (Drain, MITRE ATT&CK, SafeResponder, SQL)
 ├── requirements.txt            # 6 runtime-зависимостей без внешних сервисов
-├── Dockerfile                  # Контейнер python:3.11-slim, порт 8501
+├── pyproject.toml              # Зафиксированный профиль правил линтера ruff (py311)
+├── Dockerfile                  # Контейнер python:3.11-slim, порт 8501, Air-Gapped ENV
+├── .dockerignore               # Исключение .ai/.agent/tests/.git с сохранением runtime CLI-скриптов
 ├── docker-compose.yml          # Оркестрация контейнера logsentry
 ├── START_LOGSENTRY.bat         # Windows one-click лаунчер с offline_packages fallback
 ├── .streamlit/config.toml      # Тёмная тема Dark-Slate (#0B0F19) + Cyan (#06B6D4)
 ├── .github/workflows/ci.yml    # GitHub Actions CI: установка зависимостей и pytest -v
 ├── core/
 │   ├── __init__.py
-│   ├── parser.py               # LogParser, parse_logs(), CANONICAL_COLUMNS, Format Sniffer & Regex Cascade
-│   ├── detector.py             # AnomalyDetector, detect_anomalies() — MAD Z-Score + 11-feature IsolationForest
-│   ├── database.py             # LogDatabase (DuckDB :memory:), PRESET_QUERIES (4 SRE-запроса)
-│   └── evaluator.py            # evaluate_detector(), run_benchmark() — слепая оценка Precision/Recall/F1
+│   ├── drain.py                # DrainParser, LogTemplate, extract_log_templates() — pure-Python Drain
+│   ├── parser.py               # LogParser, parse_logs(), CANONICAL_COLUMNS + template_id / log_template
+│   ├── mitre.py                # MitreTechnique, MITRE_ATTACK_MAPPING (5 классов угроз + ранбуки)
+│   ├── detector.py             # AnomalyDetector, detect_anomalies() — оптимизированный Z-Score + float32 IF + MITRE LUT
+│   ├── database.py             # LogDatabase (DuckDB :memory:), PRESET_QUERIES (5 SRE-запросов, включая Drain)
+│   ├── evaluator.py            # evaluate_detector(), run_benchmark(), format_benchmark_markdown() + tracemalloc
+│   ├── stream.py               # FileTailer (инкрементальное чтение + ротация), StreamWindowProcessor, StreamAlert
+│   └── responder.py            # SafeResponder (строгий dry_run=True + JSONL аудит), WebhookNotifier (enabled=False)
 ├── generator/
 │   ├── __init__.py
 │   └── log_generator.py        # LogGenerator, generate_logs(), generate_logs_with_ground_truth() (4 сценария)
+├── scripts/
+│   ├── benchmark.py            # Воспроизводимый CLI-бенчмарк на 100 000 строк (Markdown / JSON / --output)
+│   ├── watch_agent.py          # Фоновый CLI-агент потокового мониторинга с атомарным --state-output
+│   └── check_gate.py           # Кроссплатформенный шлюз качества (ruff, pytest, smoke-импорты)
 ├── tests/
 │   ├── conftest.py             # Добавление корня репозитория в sys.path
-│   ├── test_parser.py          # Проверка Nginx, Syslog RFC-3164/5424, JSON/NDJSON и Schema Lock
-│   ├── test_detector.py        # Проверка анти-утечки ground_truth, детекции 401/403, 5xx и F1-метрик
-│   └── test_database.py        # Проверка DuckDB register/load_dataframe, PRESET_QUERIES и обработки ошибок SQL
-├── scripts/
-│   └── check_gate.py           # Кроссплатформенный шлюз качества (ruff, pytest, smoke-импорты)
+│   ├── test_drain.py           # Тесты префиксного дерева Drain, предмаскирования, дедупликации и max_clusters
+│   ├── test_parser.py          # Тесты Nginx, Syslog RFC-3164/5424, JSON/NDJSON, Schema Lock и Drain-колонок
+│   ├── test_mitre.py           # Тесты маппинга 5 техник MITRE ATT&CK и ранбуков #AUTH-01 / #DB-01
+│   ├── test_detector.py        # Тесты анти-утечки, Z-Score/IF/MITRE LUT, граничных размеров и np.cumsum
+│   ├── test_database.py        # Тесты DuckDB register/load_dataframe и всех 5 PRESET_QUERIES
+│   ├── test_benchmark.py       # Тесты профилирования времени/tracemalloc и CLI scripts/benchmark.py
+│   ├── test_stream_responder.py# Тесты FileTailer, StreamWindowProcessor, SafeResponder, WebhookNotifier, watch_agent
+│   └── test_e2e_v2.py          # Сквозной E2E-тест всего пайплайна v2.0 без моков ядра
 ├── .agent/                     # Правила и инструкции мультиагентной разработки (исключены из Docker)
-└── .ai/                        # Архитектура, план спринта и журнал выполнения (исключены из Docker)
+└── .ai/                        # Архитектура, план спринта и архив/журнал выполнения (исключены из Docker)
 ```
 
 ---
 
-## 3. Этапы пайплайна обработки логов
+## 3. Этапы пайплайна обработки логов (v2.0)
 
-1. **Приём и определение формата (`core/parser.py`):**
-   - Вход: `pd.DataFrame`, `dict`, `UploadedFile`, `bytes`, `str` или IO-поток.
+1. **Приём, нормализация и Drain-шаблонизация (`core/parser.py`, `core/drain.py`):**
+   - Вход: `pd.DataFrame`, `list[dict]`, `UploadedFile`, `bytes`, `str` или IO-поток.
    - Каскадный Format Sniffer: JSON/NDJSON → CSV/TSV → текстовый Regex-каскад (`_RE_NGINX`, `_RE_APP`, `_RE_SYSLOG3164`, `_RE_SYSLOG5424`, эвристический fallback).
-   - Нормализация имён колонок по карте алиасов (`_COLUMN_ALIASES`), перевод единиц времени (секунды → миллисекунды), взаимный вывод `level` ↔ `status_code`.
-2. **Schema Lock (каноническая схема из 6 колонок):**
-   - `timestamp` (`datetime64[us/ns, UTC]`, отсортировано по возрастанию, без `NaT`)
-   - `service` (`str`)
-   - `level` (`str`: `DEBUG` / `INFO` / `WARN` / `ERROR` / `CRITICAL`)
-   - `status_code` (`int64`)
-   - `response_time_ms` (`float64`, без `NaN`/`Inf`)
-   - `message` (`str`)
-3. **Двухуровневая детекция аномалий (`core/detector.py`):**
-   - **Level 1 — Grouped Robust Z-Score:** расчёт отклонения `response_time_ms` по каждому сервису через медиану и MAD (с классическим mean/std fallback при нулевом MAD); односторонняя детекция всплесков задержки.
-   - **Level 2 — Multivariate Isolation Forest:** ансамбль на 11 признаках (`response_time_ms`, `z_score`, `is_5xx`, `is_auth_err`, `is_401`, `is_403`, `rolling_auth_count`, `rolling_auth_rate`, `level_weight`, `rolling_error_rate`, `log1p(msg_length)`).
-   - **Классификатор:** добавляет 5 колонок (`z_score`, `iforest_pred`, `anomaly_score` [0–100], `is_anomaly`, `anomaly_reason` из 6 категорий).
-4. **Аналитика и визуализация (`core/database.py`, `app.py`):**
-   - Zero-copy регистрация обогащённого `DataFrame` в DuckDB `:memory:` как виртуальной таблицы `logs`.
-   - Выполнение 4 предустановленных SRE-запросов (`PRESET_QUERIES`) и произвольного ANSI SQL с замером времени.
-   - Автоматический Root-Cause Analysis (Runbooks `#AUTH-01`, `#DB-01`) и отображение в Streamlit-консоли.
-5. **Слепой бенчмарк (`generator/log_generator.py`, `core/evaluator.py`):**
-   - Генерация 4 сценариев (`normal`, `brute_force_401`, `db_pool_leak_500`, `mixed_storm`) с изолированным вектором `y_true` (`is_attack`).
-   - Жёсткий барьер анти-утечки в `evaluate_detector()`: в `parse_logs()` и `AnomalyDetector` передаются исключительно 6 канонических колонок.
+   - **Schema Lock (6 базовых колонок `CANONICAL_COLUMNS`):** `timestamp` (`datetime64[us, UTC]`), `service` (`str`), `level` (`str`), `status_code` (`int64`), `response_time_ms` (`float64`), `message` (`str`).
+   - **Drain Log Template Mining (`extract_templates=True` по умолчанию):** компилированное предмаскирование (`<TS>`, `<UUID>`, `<IP>`, query `?<k>=<*>`, `<HEX>`, `<NUM>`), префиксное дерево фиксированной глубины и двухфазная дедупликация через `pd.factorize` добавляют 2 `object`-колонки (`template_id`, `log_template`) за ~10–20 мс на 100 000 строк (`parse_time_ms ~ 67–79 ms`).
+2. **Оптимизированная двухуровневая ML-детекция и MITRE ATT&CK (`core/detector.py`, `core/mitre.py`):**
+   - **Level 1 — Grouped Robust Z-Score:** группировка сервисов через `pd.factorize`, медиана / MAD с классическим `mean/std` fallback и односторонним порогом `max(0.0, z)`.
+   - **Level 2 — Single-Pass `float32` Isolation Forest (`n_jobs=1`):** предаллоцированная матрица `(n, 11)` `np.float32`, `O(n)` скользящие окна на `np.cumsum`, обучение с `contamination="auto"` и ровно один проход `score_samples()` с точным квантильным порогом `offset = np.percentile(scores, 100 * contamination)` (~2.5x–2.8x быстрее v1, пик памяти снижен почти вдвое — `~21.5 MB` вместе с Drain-колонками против `~39–41 MB` в v1).
+   - **LUT-классификатор + MITRE ATT&CK:** векторное кодирование причин `0..5` и прямое индексирование таблиц добавляют 8 колонок (`z_score`, `iforest_pred`, `anomaly_score`, `is_anomaly`, `anomaly_reason`, `mitre_id`, `mitre_technique`, `mitre_tactic` — `T1110`, `T1499.003`, `T1499.004`, `T1499`, `T1190`). Итого в обогащённой таблице `logs` — **16 колонок**.
+3. **In-Memory SQL-аналитика (`core/database.py`):**
+   - Zero-copy регистрация `DataFrame` в DuckDB `:memory:` и 5 готовых SRE-пресетов (`PRESET_QUERIES`), включая `"Top Log Templates (Drain)"`.
+4. **Потоковый мониторинг и безопасное реагирование (`core/stream.py`, `core/responder.py`, `scripts/watch_agent.py`):**
+   - `FileTailer` инкрементально читает растущий лог с обработкой ротации (`file_size < offset`) и неполных строк без `\n`.
+   - `StreamWindowProcessor` удерживает ограниченное окно `window_size` событий (`O(window)` RAM) и генерирует `StreamAlert` строго по новым строкам батча.
+   - `SafeResponder(dry_run=True)` формирует дедуплицированные рекомендации (`#AUTH-01`, `#DB-01`, `#APP-01`) с защитой от command injection и записью JSONL-аудита без вызова `subprocess`.
+   - `WebhookNotifier(enabled=False)` гарантирует нулевой сетевой трафик по умолчанию; `watch_agent.py` атомарно обновляет снимок состояния (`tempfile` + `os.replace`) для чтения из `app.py`.
 
 ---
 
 ## 4. Точки входа
 - **Веб-интерфейс (Streamlit):** `streamlit run app.py --server.port=8501`
-- **Windows One-Click:** `START_LOGSENTRY.bat` (создаёт venv в `%TEMP%\LogSentry_venv`, ставит пакеты из `offline_packages` с fallback на PyPI и запускает Streamlit)
-- **Docker:** `docker-compose up --build` (или `docker build` + `docker run -p 8501:8501`)
-- **Тесты и шлюз качества (CLI):** `python -m pytest -q` / `python scripts/check_gate.py`
-- **Программный API:** `core.parser.parse_logs`, `core.detector.AnomalyDetector` / `detect_anomalies`, `core.database.LogDatabase`, `core.evaluator.evaluate_detector` / `run_benchmark`, `generator.log_generator.generate_logs_with_ground_truth`.
+- **Потоковый агент мониторинга (CLI):** `python scripts/watch_agent.py --file <path> --state-output watch_status.json`
+- **Слепой бенчмарк 100k строк (CLI):** `python scripts/benchmark.py --records 100000 --seed 42` (`--output`, `--json`)
+- **Тесты и шлюз качества (CLI):** `python scripts/check_gate.py` / `python -m pytest -q`
+- **Windows One-Click / Docker:** `START_LOGSENTRY.bat` / `docker-compose up --build`
 
 ---
 
 ## 5. Архитектурные инварианты (нельзя ломать)
-1. **Air-Gapped режим:** полное отсутствие сетевых запросов и телеметрии в коде пайплайна и UI (`STREAMLIT_BROWSER_GATHER_USAGE_STATS=false`, системные/локальные шрифты в CSS).
-2. **Контракт Schema Lock:** `parse_logs()` всегда возвращает `DataFrame` с 6 каноническими колонками `CANONICAL_COLUMNS`, UTC-таймстампами по возрастанию, без `NaT`/`NaN`/`Inf` в числовых и временных полях.
-3. **Контракт детектора:** `AnomalyDetector.detect()` возвращает копию `DataFrame` (не мутирует входной объект), корректно обрабатывает пустой `DataFrame` и гарантирует 5 выходных колонок (`z_score`, `iforest_pred`, `anomaly_score`, `is_anomaly`, `anomaly_reason`).
-4. **Нулевая утечка разметки (Anti-Leakage):** метки `is_attack` / `_is_attack` никогда не должны попадать в `DataFrame`, передаваемый в `parse_logs()` или `AnomalyDetector`.
-5. **Безопасность SQL-слоя:** `LogDatabase` работает исключительно в памяти (`:memory:`), корректно перерегистрирует таблицу `logs` и при невалидном SQL возвращает пустой `DataFrame` и текст ошибки, не роняя приложение.
-6. **Воспроизводимость:** генератор и оценщик при фиксированном `seed` должны давать воспроизводимые результаты в тестах и бенчмарках.
+1. **Строгий Air-Gapped по умолчанию:** ноль сетевых запросов и внешних URL/CDN в `core/`, `generator/`, `app.py`; `WebhookNotifier` всегда `enabled=False` без явного `--enable-webhook` и разрешает только `http://` и `https://`.
+2. **Безопасность реагирования (`dry_run=True`):** `SafeResponder` никогда не исполняет shell/OS-команды, валидирует идентификаторы сервисов по `^[A-Za-z0-9_.-]+$` и блокирует `dry_run=False` без явного `allow_live_execution=True` (`PermissionError`).
+3. **Контракт Schema Lock + Drain:** `CANONICAL_COLUMNS` содержит ровно 6 базовых колонок; `LogParser.empty_dataframe()` возвращает 6 канонических колонок, а `parse_logs(..., extract_templates=True)` добавляет `template_id` и `log_template` (`object`).
+4. **Контракт детектора:** `AnomalyDetector.detect()` не мутирует входной `DataFrame`, корректно обрабатывает `n=0, 1, 9` и гарантирует 8 выходных колонок (`z_score`, `iforest_pred`, `anomaly_score`, `is_anomaly`, `anomaly_reason`, `mitre_id`, `mitre_technique`, `mitre_tactic`).
+5. **Нулевая утечка разметки (Anti-Leakage):** метки `is_attack` / `_is_attack` никогда не попадают на вход парсера или ML-модели.
+6. **Ограниченная память потока:** `StreamWindowProcessor` хранит не более `window_size` строк и никогда не дублирует алерты из прошлых батчей.

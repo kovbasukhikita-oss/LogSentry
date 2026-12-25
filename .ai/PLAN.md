@@ -382,7 +382,7 @@
 ---
 
 ### STEP_ID: M2-03 — Потоковый мониторинг (`core/stream.py`, `scripts/watch_agent.py`) и безопасное реагирование (`core/responder.py`)
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по M2-02)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `core/stream.py`
   - `core/responder.py`
@@ -432,7 +432,7 @@
 ---
 
 ### STEP_ID: M2-04 — Интеграция в UI/Docker, сквозные E2E-тесты и документация v2.0
-- **STATUS:** PENDING (стартует только после `VERDICT: APPROVED` по M2-03)
+- **STATUS:** DONE
 - **ALLOWED_FILES:**
   - `app.py`
   - `Dockerfile`

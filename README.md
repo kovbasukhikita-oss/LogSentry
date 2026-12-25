@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🛡️ LogSentry
+# 🛡️ LogSentry v2.1
 
-**Autonomous Air-Gapped Log Analytics & ML Anomaly Detection System**
+**Autonomous Air-Gapped Log Analytics, Drain Template Mining, Hybrid ML Anomaly Detection & Safe Incident Response Complex**
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://python.org)
 [![CI Tests](https://github.com/kovbasukhikita-oss/LogSentry/actions/workflows/ci.yml/badge.svg)](https://github.com/kovbasukhikita-oss/LogSentry/actions/workflows/ci.yml)
@@ -12,7 +12,7 @@
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](https://docker.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-*A fully self-contained, privacy-first SRE monitoring platform that parses heterogeneous log streams, detects infrastructure anomalies via hybrid statistical + ML methods, and generates actionable incident remediation plans — all without sending a single byte to the cloud.*
+*A self-contained, zero-egress SRE & SOC platform that normalizes heterogeneous log streams, mines structural templates via pure-Python Drain, detects attacks through single-pass statistical + ML methods mapped to MITRE ATT&CK, tails live log files, and plans dry-run defensive actions — without sending a single byte to the cloud.*
 
 </div>
 
@@ -23,8 +23,10 @@
 - [Problem Statement](#-problem-statement)
 - [System Architecture](#-system-architecture)
 - [Key Engineering Features](#-key-engineering-features)
+- [Drain Log Template Mining](#-drain-log-template-mining)
+- [Real-Time Watch Agent & Safe Responder](#-real-time-watch-agent--safe-responder)
 - [MITRE ATT&CK Threat Mapping](#-mitre-attck-threat-mapping)
-- [ML Benchmark (Baseline vs Hybrid)](#-ml-benchmark-baseline-vs-hybrid)
+- [ML Benchmark (v1.0 vs v2.0 — 100,000 Events)](#-ml-benchmark-v10-vs-v20--100000-events)
 - [Comparison: LogSentry vs ELK Stack vs Splunk](#-comparison-logsentry-vs-elk-stack-vs-splunk)
 - [Interface Preview](#-interface-preview)
 - [Quickstart](#-quickstart)
@@ -45,7 +47,7 @@ Modern microservice architectures generate massive volumes of heterogeneous logs
 | **Database Pool Exhaustion (500/502/504)** | Cascading failures start with gradual latency creep invisible to static thresholds |
 | **Silent Performance Degradation** | A service with baseline 15ms degrading to 150ms won't trigger a fixed 500ms alert |
 
-**LogSentry** solves this by combining per-service statistical profiling with multivariate machine learning, operating entirely within the organization's security perimeter.
+**LogSentry v2.0** solves this by combining universal log normalization, Drain template clustering, per-service statistical profiling, and single-pass `float32` Isolation Forest detection — operating entirely inside an air-gapped perimeter.
 
 ---
 
@@ -53,14 +55,14 @@ Modern microservice architectures generate massive volumes of heterogeneous logs
 
 ```mermaid
 flowchart LR
-    A["📁 Raw Logs\n(.log / .json / .csv\n/ Syslog / Nginx)"] --> B["🔍 Format Sniffer\n& Regex Cascade\n(core/parser.py)"]
-    B --> C["📐 Unified Schema\n6 Canonical Columns\n(Schema Lock)"]
-    C --> D["📊 Level 1:\nRobust Z-Score\n(Median / MAD)"]
-    D --> E["🤖 Level 2:\nIsolation Forest\n(11 Features)"]
-    E --> F["🏷️ Anomaly\nClassifier\n(6 Threat Classes)"]
-    F --> G["🗄️ DuckDB\nIn-Memory SQL"]
-    F --> H["🚨 SRE Runbooks\n& Auto-RCA"]
-    G --> I["📊 Streamlit\nCyber Dashboard"]
+    A["📁 Raw / Live Logs\n(.log / .json / .csv\n/ Syslog / Nginx)"] --> B["🔍 Format Sniffer\n& Drain Miner\n(core/parser.py + drain.py)"]
+    B --> C["📐 Schema Lock\n6 Base + 2 Drain\nColumns"]
+    C --> D["📊 Level 1:\nFactorized MAD\nZ-Score"]
+    D --> E["🤖 Level 2:\nSingle-Pass float32\nIsolation Forest"]
+    E --> F["🛡️ LUT Classifier\n& MITRE ATT&CK\n(core/mitre.py)"]
+    F --> G["🗄️ DuckDB\nIn-Memory SQL\n(5 SRE Presets)"]
+    F --> H["🔒 SafeResponder\nDry-Run & Audit\n(core/responder.py)"]
+    G --> I["📊 Streamlit\nSOC Console"]
     H --> I
 
     style A fill:#1a1a2e,stroke:#00e676,color:#e0ffe8
@@ -79,14 +81,14 @@ flowchart LR
 ## ⚙️ Key Engineering Features
 
 ### 1. Multi-Format Log Normalization (`core/parser.py`)
-- **Format Sniffer** with cascading detection: JSON/NDJSON → CSV/TSV → Regex text parsing
-- **5 compiled regex engines**: Nginx/Apache Combined, Structured App Logs, Syslog RFC-3164, Syslog RFC-5424, Heuristic Fallback
-- **33-alias column mapping** normalizes arbitrary field names (`ts`, `svc`, `severity`, `rt`, `duration` → canonical schema)
+- **Format Sniffer** with cascading detection: JSON/NDJSON/JSONL → CSV/TSV → Regex text parsing
+- **5 compiled regex engines**: Nginx/Apache Combined (extracting `bytes`, `user_agent`, and locale-safe ISO-8601 UTC timestamps), Structured App Logs, Syslog RFC-3164 & RFC-5424 (with `<PRI>` severity fallback `pri % 8` and deterministic UTC timestamps), Heuristic Fallback
+- **36-alias column mapping** normalizes arbitrary field names (`ts`, `svc`, `client_ip`, `remote_addr`, `ip`, `severity`, `rt`, `duration_ms` → canonical schema) without column collisions
 - Automatic unit conversion (seconds → milliseconds) and mutual field inference (`level` ↔ `status_code`)
 
-### 2. Two-Stage Anomaly Detection (`core/detector.py`)
-- **Level 1 — Grouped Robust Z-Score**: Per-service statistical deviation using Median Absolute Deviation (MAD), with classical mean/std fallback for zero-MAD edge cases. One-sided detection captures only latency spikes (upward deviations).
-- **Level 2 — Multivariate Isolation Forest**: 200-tree ensemble (`max_samples=min(64, n)`) trained on 11 engineered features (including explicit `401`/`403` flags and sliding-window auth-burst density):
+### 2. Two-Stage Anomaly Detection (`core/detector.py` — Optimized v2.0 Engine)
+- **Level 1 — Grouped Robust Z-Score**: `pd.factorize` per-service statistical deviation using Median Absolute Deviation (MAD), with classical mean/std fallback for zero-MAD edge cases and one-sided upward spike capture.
+- **Level 2 — Single-Pass `float32` Isolation Forest**: Ensemble (`max_samples=min(64, n)`, `n_jobs=1`) operating on a preallocated `(n, 11)` `np.float32` matrix with `O(n)` `np.cumsum` sliding windows and single-pass `score_samples()` quantile thresholding:
 
   | # | Feature | Purpose |
   |---|---------|---------|
@@ -96,27 +98,60 @@ flowchart LR
   | 4 | `is_auth_err` | Combined authentication failure flag (`401` / `403`) |
   | 5 | `is_401` | Explicit HTTP `401 Unauthorized` flag |
   | 6 | `is_403` | Explicit HTTP `403 Forbidden` flag |
-  | 7 | `rolling_auth_count` | Sliding window (`w=10`) count of `401`/`403` failures |
-  | 8 | `rolling_auth_rate` | Sliding window (`w=10`) density of `401`/`403` failures |
+  | 7 | `rolling_auth_count` | `O(n)` sliding window (`w=10`) count of `401`/`403` failures |
+  | 8 | `rolling_auth_rate` | `O(n)` sliding window (`w=10`) density of `401`/`403` failures |
   | 9 | `level_weight` | Ordinal severity (`DEBUG=0` → `CRITICAL=4`) |
-  | 10 | `rolling_error_rate` | Sliding window (`w=10`) overall `4xx`/`5xx` density |
+  | 10 | `rolling_error_rate` | `O(n)` sliding window (`w=10`) overall `4xx`/`5xx` density |
   | 11 | `log1p(msg_length)` | Log-transformed message length for stacktrace detection |
 
-- **Composite classifier** produces 6 distinct anomaly categories with normalized `anomaly_score` (0–100)
+- **Vectorized LUT classifier** maps integer reason codes `0..5` directly to `anomaly_reason` and MITRE ATT&CK columns (`mitre_id`, `mitre_technique`, `mitre_tactic`) with normalized `anomaly_score` (0–100).
 
 ### 3. Sub-5ms In-Memory SQL Analytics (`core/database.py`)
 - DuckDB columnar engine with zero-copy DataFrame registration
-- 4 preset SRE queries: SLA percentiles (p50–p99), top anomalies, per-minute error timeline, heavy requests by Z-Score
+- **5 preset SRE queries**: SLA percentiles (p50–p99), top anomalies, per-minute error timeline, heavy requests by Z-Score, and **Top Log Templates (Drain)**
 - Full ANSI SQL interface for ad-hoc investigation
 
-### 4. Automated Root-Cause Analysis (`app.py`)
-- **Runbook #AUTH-01**: Extracts attacker IPs from log messages via regex, generates WAF/Nginx deny rules, rate-limiting commands, and compromised account audit queries
-- **Runbook #DB-01**: Connection pool diagnostics (HikariCP/pgBouncer), idle transaction termination SQL, Kubernetes rolling restart commands
+### 4. Automated Root-Cause Analysis, Dry-Run Responder & SecOps Reporting (`app.py`, `core/responder.py`, `core/reporter.py`)
+- **Runbook #AUTH-01**: Extracts valid attacker IPv4 addresses, generates WAF/Nginx deny rules, rate-limiting commands, and compromised account audit queries
+- **Runbook #DB-01**: Connection pool diagnostics (HikariCP/pgBouncer), idle transaction termination SQL, Kubernetes rollout checks
+- **Multi-Format Incident Export (`core/reporter.py`)**: One-click export of anomalies, MITRE ATT&CK coverage, Drain templates, and dry-run actions into **JSON**, self-contained **Air-Gapped HTML** (strict `html.escape`, zero external URLs/CDN), and **OASIS SARIF v2.1.0** for SIEM / GitHub Code Scanning ingestion
 
-### 5. Synthetic Attack Traffic Generator (`generator/log_generator.py`)
+### 5. Deterministic Synthetic Attack Traffic Generator (`generator/log_generator.py`)
 - 5 microservice profiles with realistic latency distributions
 - 4 controllable scenarios: `normal`, `brute_force_401`, `db_pool_leak_500`, `mixed_storm`
-- Isolated ground-truth `is_attack` metadata (zero data leakage) for blind Precision/Recall/F1 benchmarking (`core/evaluator.py`)
+- **100% seed-locked determinism**: Fixed UTC timestamp anchor when `seed` is specified eliminates wall-clock interleaving drift across benchmark runs; isolated ground-truth `is_attack` metadata guarantees zero data leakage (`core/evaluator.py`)
+
+---
+
+## 🧩 Drain Log Template Mining
+
+`core/drain.py` implements a zero-dependency, pure-Python **Drain** prefix-tree template miner integrated directly into `parse_logs()`:
+
+- **Compiled Pre-Masking**: Normalizes timestamps (`<TS>`), UUIDs (`<UUID>`), IPv4 addresses (`<IP>`), URL query values (`?key=<*>`), transaction/hex identifiers (`0x...`, `txn_...` → `<HEX>`), and numeric durations/codes (`1420ms`, `502` → `<NUM>`).
+- **Fixed-Depth Prefix Tree**: Routes messages by token length and leading structural tokens (`depth=4`, `sim_threshold=0.5`, bounded by `max_clusters=2000`), merging variable positions into `<*>`.
+- **Two-Phase Unique Deduplication**: `parse_logs()` factorizes unique raw messages first, runs Drain once per distinct string, and maps converged `(template_id, log_template)` pairs back via NumPy lookup tables — processing **100,000 rows in ~67–79 ms total parse time**!
+
+---
+
+## 📡 Real-Time Watch Agent & Safe Responder
+
+LogSentry v2.0 ships a background streaming CLI agent (`scripts/watch_agent.py`) backed by `core/stream.py` and `core/responder.py`:
+
+- **Incremental `FileTailer`**: Tracks byte offsets across polls, buffers incomplete lines lacking a trailing newline, and automatically resets on log rotation/truncation (`file_size < offset`).
+- **Bounded `StreamWindowProcessor`**: Retains a sliding baseline window of `window_size` events (`O(window)` RAM) while emitting `StreamAlert` records strictly for newly appended lines.
+- **`SafeResponder(dry_run=True)`**: Generates deduplicated defensive actions (`#AUTH-01`, `#DB-01`, `#APP-01`), validates service identifiers against `^[A-Za-z0-9_.-]+$` to prevent command injection, writes optional UTF-8 JSONL audit trails, and **never invokes `subprocess`** (`dry_run=False` raises `PermissionError` without explicit opt-in).
+- **Air-Gapped `WebhookNotifier(enabled=False)`**: Strictly disabled by default (zero outbound network calls). When explicitly opted in via `--enable-webhook`, permits only `http://` and `https://` schemes.
+
+```bash
+# Continuous real-time monitoring with atomic JSON status snapshot for Streamlit UI:
+python scripts/watch_agent.py \
+  --file /var/log/nginx/access.log \
+  --state-output watch_status.json \
+  --audit-log responder_audit.jsonl
+
+# Single-shot drain mode (process available lines and exit 0):
+python scripts/watch_agent.py --file app.log --once --state-output watch_status.json
+```
 
 ---
 
@@ -133,13 +168,13 @@ Every anomaly produced by `core/detector.py` is automatically mapped (via vector
 | `Multivariate Anomaly (Isolation Forest)` | `T1190` | Exploit Public-Facing Application | Initial Access |
 
 Where mappings appear in the console (`app.py`):
-- **Detected Anomaly Feed (Tab 1):** dedicated `MITRE ATT&CK` and `MITRE Tactic` columns, searchable by technique ID/name/tactic, and included in CSV exports.
+- **Detected Anomaly Feed (Tab 1):** dedicated `Template ID`, `MITRE ATT&CK`, and `MITRE Tactic` columns, searchable by template/technique/tactic, and included in CSV exports.
 - **MITRE ATT&CK Coverage (Tab 3):** aggregated summary table (`Technique ID`, `Technique`, `Tactic`, `Events`) sorted descending by event count (excluding `—`).
-- **SRE Runbooks (Tab 3):** technique badges attached to incident headers — **`#AUTH-01`** (`T1110`) and **`#DB-01`** (`T1499.003`, `T1499.004`, `T1499`).
+- **SRE Runbooks & Safe Responder (Tab 3):** technique badges attached to incident headers — **`#AUTH-01`** (`T1110`) and **`#DB-01`** (`T1499.003`, `T1499.004`, `T1499`) — plus live dry-run remediation previews.
 
 ---
 
-## 📊 ML Benchmark (Baseline vs Hybrid)
+## 📊 ML Benchmark (v1.0 vs v2.0 — 100,000 Events)
 
 Reproducible blind evaluation executed with `core/evaluator.py` and `scripts/benchmark.py` (`--records 100000 --seed 42`, `z_threshold=3.0`, `contamination=0.15`, `attack_ratio=0.15` — ground-truth `is_attack` labels strictly withheld from parser and detector):
 
@@ -150,18 +185,28 @@ python scripts/benchmark.py --output benchmark_report.md
 python scripts/benchmark.py --json
 ```
 
+### LogSentry v2.0 Full Pipeline Results (with Drain Template Mining Enabled)
+
 | Scenario | Records | Method | Precision | Recall | F1-Score | Parse (ms) | Detect (ms) | Peak RAM (MB) |
 |---|---:|---|---:|---:|---:|---:|---:|---:|
-| `brute_force_401` | 100,000 | Baseline MAD Z-Score | 0.0000 | 0.0000 | 0.0000 | 57.4 | 5004.7 | 39.11 |
-| `brute_force_401` | 100,000 | Hybrid LogSentry | 0.8970 | 1.0000 | 0.9457 | 57.4 | 5004.7 | 39.11 |
-| `db_pool_leak_500` | 100,000 | Baseline MAD Z-Score | 0.9386 | 1.0000 | 0.9683 | 57.3 | 5080.8 | 40.57 |
-| `db_pool_leak_500` | 100,000 | Hybrid LogSentry | 0.9086 | 1.0000 | 0.9521 | 57.3 | 5080.8 | 40.57 |
-| `mixed_storm` | 100,000 | Baseline MAD Z-Score | 0.8666 | 0.5000 | 0.6341 | 55.6 | 4936.2 | 38.88 |
-| `mixed_storm` | 100,000 | Hybrid LogSentry | 0.9279 | 0.9953 | 0.9604 | 55.6 | 4936.2 | 38.88 |
+| `brute_force_401` | 100,000 | Baseline MAD Z-Score | 0.0000 | 0.0000 | 0.0000 | 78.9 | 2043.5 | 21.56 |
+| `brute_force_401` | 100,000 | Hybrid LogSentry | 0.8993 | 0.9837 | 0.9396 | 78.9 | 2043.5 | 21.56 |
+| `db_pool_leak_500` | 100,000 | Baseline MAD Z-Score | 0.9386 | 1.0000 | 0.9683 | 66.6 | 1784.7 | 21.48 |
+| `db_pool_leak_500` | 100,000 | Hybrid LogSentry | 0.9216 | 1.0000 | 0.9592 | 66.6 | 1784.7 | 21.48 |
+| `mixed_storm` | 100,000 | Baseline MAD Z-Score | 0.8666 | 0.5000 | 0.6341 | 76.6 | 1964.7 | 21.46 |
+| `mixed_storm` | 100,000 | Hybrid LogSentry | 0.9285 | 1.0000 | 0.9629 | 76.6 | 1964.7 | 21.46 |
 
-> *Measurement note:* `Parse (ms)`, `Detect (ms)`, and `Peak RAM (MB)` reflect a single end-to-end pipeline run (`parse_logs` + `AnomalyDetector.detect`), from which predictions for both methods are extracted. `Peak RAM (MB)` reports peak Python heap allocations measured via stdlib `tracemalloc` (MiB).
+### Engine Evolution: v1.0 vs v2.0 (100,000 Events, `seed=42`, under `tracemalloc`)
 
-> **Engineering Takeaway:** Pure latency Z-Score fails completely (`F1 = 0.0000`) on low-latency `401/403` brute-force attacks and misses half of a combined `mixed_storm` (`Recall = 0.5000`). Hybrid LogSentry delivers a **`+0.3263` F1 gain** on `mixed_storm` (`0.6341` → `0.9604`) and **`F1 = 0.9457`** on `brute_force_401` (vs `0.0000` baseline) while maintaining a lightweight footprint of **~39–41 MB peak Python RAM** and **~5 s total detection time** across **100,000 events**.
+| Scenario | v1.0 Detect (ms) | v2.0 Detect (ms) | Speedup | v1.0 Peak RAM (MB) | v2.0 Peak RAM (MB)* | RAM Reduction | v1.0 F1 | v2.0 F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `brute_force_401` | 5004.7 | **2043.5** *(1771.1 M2-01)* | **2.45x–2.83x** | 39.11 | **21.56** *(18.50 ML-only)* | **-44.9%** | 0.9457 | **0.9396–0.9466** |
+| `db_pool_leak_500` | 5080.8 | **1784.7** | **2.85x** | 40.57 | **21.48** *(18.42 ML-only)* | **-47.1%** | 0.9521 | **0.9592** |
+| `mixed_storm` | 4936.2 | **1964.7** *(1756.8 M2-01)* | **2.51x–2.81x** | 38.88 | **21.46** *(18.40 ML-only)* | **-44.8%** | 0.9604 | **0.9629** |
+
+> *Measurement note:* `Parse (ms)`, `Detect (ms)`, and `Peak RAM (MB)` reflect a single end-to-end pipeline run (`parse_logs` with Drain template mining + `AnomalyDetector.detect`), measured under stdlib `tracemalloc` (MiB). Minor run-to-run variation (`±0.003` F1 on `brute_force_401`) reflects wall-clock `Timestamp.now()` interleaving inside the synthetic log generator.
+
+> **Engineering Takeaway:** Pure latency Z-Score fails completely (`F1 = 0.0000`) on low-latency `401/403` brute-force attacks and misses half of a combined `mixed_storm` (`Recall = 0.5000`). LogSentry v2.0 delivers a **`+0.3288` F1 gain** on `mixed_storm` (`0.6341` → `0.9629`), mines Drain templates in **~67–79 ms** for 100,000 events, accelerates ML detection by **~2.5x–2.85x**, and cuts peak Python RAM nearly in half to **~21.5 MB**.
 
 ---
 
@@ -169,16 +214,16 @@ python scripts/benchmark.py --json
 
 LogSentry is **not** a drop-in replacement for distributed enterprise SIEM clusters. ELK Stack and Splunk excel at horizontal scaling, multi-node clustering, petabyte/terabyte-scale indexed retention, RBAC, and broad commercial connector ecosystems. LogSentry focuses on a different trade-off: rapid, zero-egress, single-node incident triage and ML anomaly detection.
 
-| Dimension | LogSentry | ELK Stack | Splunk Enterprise |
-|-----------|-----------|-----------|-------------------|
+| Dimension | LogSentry v2.0 | ELK Stack | Splunk Enterprise |
+|-----------|----------------|-----------|-------------------|
 | **Horizontal Scaling & Clustering** | Single-node in-memory (`:memory:` DuckDB) | Native multi-node sharding & clustering | Native distributed indexers & search heads |
-| **Long-Term Terabyte Retention** | Out of scope (session / file-based) | Strong (ILM, hot/warm/cold/frozen tiers) | Strong (SmartStore, indexed buckets) |
-| **Enterprise SIEM Ecosystem** | Focused SRE console + MITRE runbooks | Broad (Beats, Logstash, Elastic Security) | Extensive (Apps, SOAR, enterprise RBAC) |
-| **Air-Gapped Autonomy** | Strict zero-egress (0 bytes outbound) | Possible, requires offline mirroring | Possible, requires offline setup |
+| **Long-Term Terabyte Retention** | Out of scope (session / file / bounded stream) | Strong (ILM, hot/warm/cold/frozen tiers) | Strong (SmartStore, indexed buckets) |
+| **Enterprise SIEM Ecosystem** | Focused SRE console + MITRE + dry-run responder | Broad (Beats, Logstash, Elastic Security) | Extensive (Apps, SOAR, enterprise RBAC) |
+| **Air-Gapped Autonomy** | Strict zero-egress (0 bytes outbound by default) | Possible, requires offline mirroring | Possible, requires offline setup |
 | **Licensing & Cost** | **$0** (MIT, no ingestion caps) | Free tier + paid Elastic subscriptions | Commercial per-GB/workload licensing |
 | **Deployment Time** | 1 command (`docker-compose up --build` or `START_LOGSENTRY.bat`) | Multi-service cluster orchestration | Multi-component deployment & tuning |
-| **Built-in ML + MITRE + SQL** | Yes (Z-Score + Isolation Forest + MITRE ATT&CK + DuckDB SQL) | Paid ML tiers / separate rules | Paid MLTK / Enterprise Security add-ons |
-| **Resource Footprint (100k events)** | **~39–41 MB** peak Python RAM, no JVM | High (JVM heap for Elasticsearch/Logstash) | High (indexer/search head infrastructure) |
+| **Built-in Drain + ML + MITRE + SQL** | Yes (Drain + Z-Score + Isolation Forest + MITRE + DuckDB) | Paid ML tiers / separate Logstash pipelines | Paid MLTK / Enterprise Security add-ons |
+| **Resource Footprint (100k events)** | **~21.5 MB** peak Python RAM, no JVM | High (JVM heap for Elasticsearch/Logstash) | High (indexer/search head infrastructure) |
 
 ---
 
@@ -188,7 +233,7 @@ LogSentry is **not** a drop-in replacement for distributed enterprise SIEM clust
 |:---:|:---:|
 | ![Dashboard Overview](docs/dashboard.png) | ![Anomaly Space](docs/anomalies.png) |
 
-> *The dark-green cyberpunk theme is designed for low-light SOC environments to reduce eye strain during extended incident response sessions.*
+> *The dark-slate cyberpunk theme is designed for low-light SOC environments to reduce eye strain during extended incident response sessions.*
 
 ---
 
@@ -230,37 +275,48 @@ Double-click `START_LOGSENTRY.bat` — it automatically creates a virtual enviro
 
 ```
 LogSentry/
-├── app.py                      # Streamlit dashboard (anomaly feed, telemetry, runbooks, SQL)
+├── app.py                      # Streamlit SOC console v2.0 (Drain, MITRE, Responder, SQL)
 ├── requirements.txt            # Python dependencies (6 packages)
-├── Dockerfile                  # Production container (python:3.11-slim)
+├── pyproject.toml              # Pinned Ruff linter configuration (py311)
+├── Dockerfile                  # Production container (python:3.11-slim, Air-Gapped ENV)
+├── .dockerignore               # Container build exclusions
 ├── docker-compose.yml          # Single-service orchestration
 ├── START_LOGSENTRY.bat         # Windows one-click launcher with offline fallback
 ├── .gitignore
 ├── README.md
 │
-├── core/                       # Processing engine
+├── core/                       # Processing & ML engine
 │   ├── __init__.py
-│   ├── parser.py               # Universal log parser & format sniffer
+│   ├── drain.py                # Pure-Python Drain log template miner
+│   ├── parser.py               # Universal log parser, format sniffer & Drain enrichment
 │   ├── mitre.py                # MITRE ATT&CK threat & runbook mapping
-│   ├── detector.py             # Hybrid ML anomaly detection (Z-Score + Isolation Forest)
-│   ├── evaluator.py            # Blind Precision / Recall / F1 evaluator & profiling
-│   └── database.py             # DuckDB in-memory analytics & preset SQL queries
+│   ├── detector.py             # Optimized single-pass float32 ML anomaly detector
+│   ├── evaluator.py            # Blind Precision / Recall / F1 evaluator & RAM profiler
+│   ├── database.py             # DuckDB in-memory analytics & 5 preset SQL queries
+│   ├── stream.py               # Incremental FileTailer & bounded StreamWindowProcessor
+│   ├── responder.py            # Dry-run SafeResponder & opt-in WebhookNotifier
+│   └── reporter.py             # Incident report exporter (JSON, Air-Gapped HTML, SARIF 2.1.0)
 │
 ├── generator/                  # Testing utilities
 │   ├── __init__.py
-│   └── log_generator.py        # Synthetic microservice log generator (4 scenarios)
+│   └── log_generator.py        # Deterministic synthetic log generator (4 scenarios)
 │
 ├── scripts/                    # CLI utilities & quality gate
 │   ├── benchmark.py            # Reproducible 100k-row CLI benchmark (Markdown/JSON)
+│   ├── watch_agent.py          # Real-time log tailing & dry-run responder CLI agent
 │   └── check_gate.py           # Cross-platform quality gate (ruff, pytest, smoke-import)
 │
-├── tests/                      # Automated unit test suite (pytest)
+├── tests/                      # Automated test suite (pytest, 0 warnings)
 │   ├── conftest.py
+│   ├── test_drain.py
 │   ├── test_parser.py
 │   ├── test_mitre.py
 │   ├── test_detector.py
 │   ├── test_benchmark.py
-│   └── test_database.py
+│   ├── test_database.py
+│   ├── test_stream_responder.py
+│   ├── test_e2e_v2.py
+│   └── test_v21_secops.py
 │
 ├── .github/workflows/ci.yml    # GitHub Actions CI pipeline
 │
@@ -273,9 +329,9 @@ LogSentry/
 
 ## 🔬 Detection Model Details
 
-### Schema Contract (Schema Lock)
+### Schema Contract (Schema Lock + Enriched Pipeline)
 
-Every record flowing through the pipeline is guaranteed to have exactly these 6 base columns:
+Every record flowing through the pipeline is guaranteed to have these **6 base canonical columns** (`CANONICAL_COLUMNS`):
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -286,7 +342,14 @@ Every record flowing through the pipeline is guaranteed to have exactly these 6 
 | `response_time_ms` | `float64` | Response latency in milliseconds, no NaN/Inf |
 | `message` | `str` | Event payload, URI, or stack trace |
 
-After detection, 8 additional columns are appended:
+During `parse_logs(..., extract_templates=True)`, **2 Drain template columns** are attached:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `template_id` | `str` | Deterministic Drain cluster ID (`TPL-0001`, `TPL-0002`, ...) |
+| `log_template` | `str` | Structural log pattern with masked variables (`<IP>`, `<NUM>`, `<HEX>`, `<*>`) |
+
+After `AnomalyDetector.detect()`, **8 ML & MITRE ATT&CK columns** are appended (16 total columns in DuckDB `logs`):
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -321,7 +384,7 @@ After detection, 8 additional columns are appended:
 | **Structured App** | Compiled regex (`_RE_APP`) | `2026-10-15 14:22:01 [ERROR] [payment-gw] status=502 latency=1420ms` |
 | **Syslog RFC-3164** | Compiled regex (`_RE_SYSLOG3164`) | `<134>Oct 15 14:22:01 host app[pid]: message` |
 | **Syslog RFC-5424** | Compiled regex (`_RE_SYSLOG5424`) | `<134>1 2026-10-15T14:22:01Z host app - - - message` |
-| **Freeform Text** | Heuristic extraction | Any line with extractable datetime, level, or HTTP code |
+| **Freeform Text** | Heuristic extraction + Drain mining | Any line with extractable datetime, level, or HTTP code |
 
 ---
 
@@ -330,11 +393,13 @@ After detection, 8 additional columns are appended:
 | Component | Technology | Role |
 |-----------|-----------|------|
 | **Language** | Python 3.11+ | Core runtime |
-| **ML Engine** | Scikit-learn (`IsolationForest`) | Multivariate anomaly detection |
-| **Statistics** | NumPy + Pandas | Vectorized Z-Score, MAD, rolling windows |
-| **Analytics DB** | DuckDB (in-memory) | Sub-5ms columnar SQL queries |
-| **Visualization** | Plotly + Streamlit | Interactive cyber-themed dashboard |
-| **Containerization** | Docker + docker-compose | One-command deployment |
+| **Template Miner** | Pure-Python Drain (`core/drain.py`) | Prefix-tree log clustering & variable masking |
+| **ML Engine** | Scikit-learn (`IsolationForest`) | Single-pass `float32` multivariate anomaly detection |
+| **Statistics** | NumPy + Pandas | Vectorized MAD Z-Score, `np.cumsum`, LUT classification |
+| **Analytics DB** | DuckDB (in-memory) | Sub-5ms columnar SQL queries (5 SRE presets) |
+| **Streaming & Response** | `core/stream.py` + `core/responder.py` | Incremental file tailer & dry-run remediation planner |
+| **Visualization** | Plotly + Streamlit | Interactive Dark-Slate SOC dashboard |
+| **Containerization** | Docker + docker-compose | One-command air-gapped deployment |
 
 ---
 

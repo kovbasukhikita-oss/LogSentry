@@ -12,6 +12,7 @@ import csv
 import io
 import json
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
@@ -29,9 +30,14 @@ _RE_NGINX = re.compile(
     r"(?P<ip>\S+)\s+\S+\s+\S+\s+"
     r"\[(?P<datetime>[^\]]+)\]\s+"
     r'"(?P<method>\S+)\s+(?P<uri>\S+)\s+\S+"\s+'
-    r"(?P<status>\d{3})\s+\S+"
-    r"(?:\s+\"[^\"]*\"\s+\"[^\"]*\")?"
+    r"(?P<status>\d{3})\s+(?P<bytes>\S+)"
+    r'(?:\s+"(?P<referer>[^"]*)"\s+"(?P<user_agent>[^"]*)")?'
     r"(?:\s+(?P<rt>[\d.]+))?"
+)
+
+_RE_NGINX_DT = re.compile(
+    r"^(\d{1,2})/([A-Za-z]{3})/(\d{4}):(\d{2}):(\d{2}):(\d{2})"
+    r"(?:\s*([+-]\d{2})(\d{2}))?$"
 )
 
 # 2) Structured app log
@@ -48,23 +54,94 @@ _RE_APP = re.compile(
 # 3a) Syslog RFC-3164
 #    <PRI>Oct 15 14:22:01 host app[pid]: message
 _RE_SYSLOG3164 = re.compile(
-    r"(?:<\d+>)?"
+    r"(?:<(?P<pri>\d{1,3})>)?"
     r"(?P<datetime>[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+"
     r"(?P<host>\S+)\s+"
     r"(?P<app>\S+?)(?:\[\d+\])?:\s+"
     r"(?P<message>.*)"
 )
 
+_RE_SYSLOG3164_DT = re.compile(
+    r"^([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})$"
+)
+
 # 3b) Syslog RFC-5424
 #    <PRI>1 2026-10-15T14:22:01.123Z host app - - - message
 _RE_SYSLOG5424 = re.compile(
-    r"(?:<\d+>)?\d*\s*"
+    r"(?:<(?P<pri>\d{1,3})>)?\d*\s*"
     r"(?P<datetime>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\s]*)\s+"
     r"(?P<host>\S+)\s+"
     r"(?P<app>\S+)\s+"
     r"(?:\S+\s+){0,3}"
     r"(?P<message>.*)"
 )
+
+_MONTH_MAP: dict[str, int] = {
+    "Jan": 1,
+    "Feb": 2,
+    "Mar": 3,
+    "Apr": 4,
+    "May": 5,
+    "Jun": 6,
+    "Jul": 7,
+    "Aug": 8,
+    "Sep": 9,
+    "Oct": 10,
+    "Nov": 11,
+    "Dec": 12,
+}
+_DEFAULT_SYSLOG_YEAR: int = 2026
+
+
+def _nginx_datetime_to_iso_utc(raw_dt: str) -> str:
+    """Convert Nginx ``10/Oct/2026:13:55:36 +0000`` to ISO-8601 UTC without locale calls."""
+    m = _RE_NGINX_DT.match(raw_dt.strip())
+    if not m:
+        return raw_dt
+    day_s, mon_s, year_s, hh_s, mm_s, ss_s, tz_h, tz_m = m.groups()
+    month = _MONTH_MAP.get(mon_s.title())
+    if month is None:
+        return raw_dt
+    tz_part = f"{tz_h}:{tz_m}" if tz_h and tz_m else "+00:00"
+    iso_candidate = (
+        f"{int(year_s):04d}-{month:02d}-{int(day_s):02d}T{hh_s}:{mm_s}:{ss_s}{tz_part}"
+    )
+    try:
+        dt_utc = datetime.fromisoformat(iso_candidate).astimezone(UTC)
+        return dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return raw_dt
+
+
+def _syslog3164_datetime_to_iso_utc(
+    raw_dt: str,
+    default_year: int = _DEFAULT_SYSLOG_YEAR,
+) -> str:
+    """Convert RFC-3164 ``Oct 15 14:22:01`` to deterministic ISO-8601 UTC."""
+    m = _RE_SYSLOG3164_DT.match(raw_dt.strip())
+    if not m:
+        return raw_dt
+    mon_s, day_s, hms = m.groups()
+    month = _MONTH_MAP.get(mon_s.title())
+    if month is None:
+        return raw_dt
+    return f"{default_year:04d}-{month:02d}-{int(day_s):02d}T{hms}Z"
+
+
+def _decode_syslog_pri_level(pri_raw: str | None) -> str:
+    """Decode RFC-3164 / RFC-5424 ``<PRI>`` severity (`pri % 8`) into LogSentry level."""
+    if not pri_raw:
+        return "INFO"
+    severity = int(pri_raw) % 8
+    if severity <= 2:
+        return "CRITICAL"
+    if severity == 3:
+        return "ERROR"
+    if severity == 4:
+        return "WARN"
+    if severity <= 6:
+        return "INFO"
+    return "DEBUG"
 
 # 4) Heuristic fallback helpers
 _RE_DATETIME = re.compile(
@@ -100,6 +177,9 @@ _COLUMN_ALIASES: dict[str, str] = {
     "application": "service",
     "server": "service",
     "origin": "service",
+    "client_ip": "service",
+    "remote_addr": "service",
+    "ip": "service",
     "severity": "level",
     "log_level": "level",
     "loglevel": "level",
@@ -233,7 +313,7 @@ class LogParser:
         ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
         # --- Try JSON first ---
-        if ext in ("json", "ndjson", "") or text.lstrip().startswith(("{", "[")):
+        if ext in ("json", "ndjson", "jsonl", "") or text.lstrip().startswith(("{", "[")):
             df = self._try_json(text)
             if df is not None and not df.empty:
                 return df
@@ -338,13 +418,18 @@ class LogParser:
             rt_ms = rt_val * 1000.0 if rt_val < 10.0 else rt_val
         status = int(m.group("status"))
         level = "ERROR" if status >= 500 else ("WARN" if status >= 400 else "INFO")
+        bytes_raw = m.group("bytes") or "-"
+        ua_raw = m.group("user_agent")
+        msg = f'{m.group("method")} {m.group("uri")} bytes={bytes_raw}'
+        if ua_raw is not None:
+            msg = f'{msg} ua="{ua_raw}"'
         return {
-            "timestamp": m.group("datetime"),
+            "timestamp": _nginx_datetime_to_iso_utc(m.group("datetime")),
             "service": m.group("ip"),
             "level": level,
             "status_code": status,
             "response_time_ms": round(rt_ms, 2),
-            "message": f'{m.group("method")} {m.group("uri")}',
+            "message": msg,
         }
 
     # --- Structured app log ---
@@ -384,11 +469,14 @@ class LogParser:
             return None
         msg = m.group("message") or ""
         level_m = _RE_LEVEL.search(msg)
-        level = level_m.group(1).upper() if level_m else "INFO"
-        if level == "WARNING":
-            level = "WARN"
-        if level == "FATAL":
-            level = "CRITICAL"
+        if level_m:
+            level = level_m.group(1).upper()
+            if level == "WARNING":
+                level = "WARN"
+            elif level == "FATAL":
+                level = "CRITICAL"
+        else:
+            level = _decode_syslog_pri_level(m.group("pri"))
         code_m = _RE_HTTP_CODE.search(msg)
         status = int(code_m.group(1)) if code_m else (500 if level in ("ERROR", "CRITICAL") else 200)
         lat_m = _RE_LATENCY.search(msg)
@@ -398,7 +486,7 @@ class LogParser:
             if lat_m.group(2).lower() in ("s", "sec"):
                 latency *= 1000.0
         return {
-            "timestamp": m.group("datetime"),
+            "timestamp": _syslog3164_datetime_to_iso_utc(m.group("datetime")),
             "service": m.group("host"),
             "level": level,
             "status_code": status,
@@ -414,11 +502,14 @@ class LogParser:
             return None
         msg = m.group("message") or ""
         level_m = _RE_LEVEL.search(msg)
-        level = level_m.group(1).upper() if level_m else "INFO"
-        if level == "WARNING":
-            level = "WARN"
-        if level == "FATAL":
-            level = "CRITICAL"
+        if level_m:
+            level = level_m.group(1).upper()
+            if level == "WARNING":
+                level = "WARN"
+            elif level == "FATAL":
+                level = "CRITICAL"
+        else:
+            level = _decode_syslog_pri_level(m.group("pri"))
         code_m = _RE_HTTP_CODE.search(msg)
         status = int(code_m.group(1)) if code_m else (500 if level in ("ERROR", "CRITICAL") else 200)
         lat_m = _RE_LATENCY.search(msg)
@@ -440,7 +531,14 @@ class LogParser:
     @staticmethod
     def _match_heuristic(line: str) -> dict:
         ts_m = _RE_DATETIME.search(line)
-        ts_str = (ts_m.group(1) or ts_m.group(2)) if ts_m else ""
+        if ts_m:
+            ts_str = (
+                ts_m.group(1)
+                if ts_m.group(1)
+                else _syslog3164_datetime_to_iso_utc(ts_m.group(2))
+            )
+        else:
+            ts_str = ""
         level_m = _RE_LEVEL.search(line)
         level = level_m.group(1).upper() if level_m else "INFO"
         if level == "WARNING":
@@ -471,12 +569,33 @@ class LogParser:
     @staticmethod
     def _rename_columns(df: pd.DataFrame) -> pd.DataFrame:
         rename_map: dict[str, str] = {}
+        secondary_sources: dict[str, list[str]] = {}
+        assigned_targets: set[str] = set(df.columns)
         lower_cols = {c.lower().strip(): c for c in df.columns}
+
         for alias, canon in _COLUMN_ALIASES.items():
-            if alias in lower_cols and canon not in df.columns:
-                rename_map[lower_cols[alias]] = canon
+            if alias not in lower_cols:
+                continue
+            src_col = lower_cols[alias]
+            if src_col == canon:
+                continue
+            if canon not in assigned_targets:
+                rename_map[src_col] = canon
+                assigned_targets.add(canon)
+            else:
+                secondary_sources.setdefault(canon, []).append(src_col)
+
         if rename_map:
             df = df.rename(columns=rename_map)
+
+        for canon, extra_cols in secondary_sources.items():
+            for extra_col in extra_cols:
+                if extra_col not in df.columns:
+                    continue
+                na_mask = df[canon].isna()
+                if na_mask.any():
+                    df[canon] = df[canon].where(~na_mask, df[extra_col])
+
         return df
 
     @staticmethod
@@ -530,20 +649,36 @@ class LogParser:
 
     @staticmethod
     def _normalise_types(df: pd.DataFrame) -> pd.DataFrame:
-        # Timestamp — force microsecond resolution to avoid Pandas 3.x unit mismatch
-        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce", utc=True)
-        df["timestamp"] = df["timestamp"].dt.as_unit("us")
+        # Timestamp — fast ISO-8601 path avoids dateutil fallback warnings; force us unit
+        ts_col = df["timestamp"]
+        if pd.api.types.is_datetime64_any_dtype(ts_col):
+            parsed_ts = pd.to_datetime(ts_col, errors="coerce", utc=True)
+        else:
+            normalized_raw = ts_col.astype(str).str.replace(",", ".", regex=False)
+            parsed_ts = pd.to_datetime(
+                normalized_raw, format="ISO8601", errors="coerce", utc=True
+            )
+            fallback_mask = parsed_ts.isna() & normalized_raw.str.strip().ne("")
+            if fallback_mask.any():
+                parsed_ts = parsed_ts.copy()
+                parsed_ts.loc[fallback_mask] = pd.to_datetime(
+                    normalized_raw.loc[fallback_mask],
+                    format="mixed",
+                    errors="coerce",
+                    utc=True,
+                )
+        df["timestamp"] = parsed_ts.dt.as_unit("us")
         nat_mask = df["timestamp"].isna()
         if nat_mask.any():
             now_us = pd.Timestamp.now(tz="UTC").as_unit("us")
             df["timestamp"] = df["timestamp"].fillna(now_us)
         df = df.sort_values("timestamp").reset_index(drop=True)
 
-        # String columns
-        df["service"] = df["service"].astype(str).str.strip()
-        df["level"] = df["level"].astype(str).str.upper().str.strip()
+        # String columns (fillna first so Pandas 3.x StringDtype never retains NA)
+        df["service"] = df["service"].fillna("unknown").astype(str).str.strip()
+        df["level"] = df["level"].fillna("INFO").astype(str).str.upper().str.strip()
         df["level"] = df["level"].replace({"WARNING": "WARN", "FATAL": "CRITICAL"})
-        df["message"] = df["message"].astype(str)
+        df["message"] = df["message"].fillna("").astype(str)
 
         # Numeric columns
         df["status_code"] = pd.to_numeric(df["status_code"], errors="coerce").fillna(200).astype("int64")

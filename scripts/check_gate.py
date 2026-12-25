@@ -28,6 +28,9 @@ SMOKE_MODULES: tuple[str, ...] = (
     "core.detector",
     "core.database",
     "core.evaluator",
+    "core.stream",
+    "core.responder",
+    "core.reporter",
     "generator.log_generator",
 )
 
