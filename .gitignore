@@ -63,6 +63,9 @@ htmlcov/
 .agent/
 PUSH.bat
 
+# --- Local real-world benchmark datasets ---
+data/loghub/
+
 # --- Byte-compiled ---
 *.egg-info/
 dist/

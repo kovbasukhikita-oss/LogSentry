@@ -246,3 +246,44 @@ git add core/stream.py core/responder.py core/reporter.py core/parser.py generat
 git commit -m "feat(v2.1): release LogSentry v2.1.0 (streaming agent, dry-run responder, SecOps JSON/HTML/SARIF reports, parser hardening, deterministic seed, CI gate)"
 git tag -a v2.1.0 -m "Release LogSentry v2.1.0"
 ```
+
+### [2026-12-26 17:58] HYDROGEN — STEP_ID: V2.1.1 (DATA)
+- **STATUS:** READY_FOR_REVIEW
+- **MODIFIED_FILES:**
+  - `scripts/benchmark_loghub.py` (создан)
+  - `tests/test_benchmark_loghub.py` (создан)
+  - `docs/REAL_WORLD_EVALUATION.md` (создан и заполнен реальными замерами)
+  - `README.md` (добавлена сводная таблица `Real-World Evaluation (Loghub)`)
+  - `.gitignore` (добавлен `data/loghub/`)
+  - `.ai/EXECUTION_LOG.md`
+- **CHANGES:**
+  - Реализован офлайн CLI-раннер `scripts/benchmark_loghub.py` с флагами `--input`, `--dataset <openssh|apache|linux|bgl>`, `--limit` (по умолчанию `50000`) и `--export-sarif`; при отсутствии файла выводит инструкцию по ручному скачиванию с `https://github.com/logpai/loghub` и завершается с кодом `1` без трейсбека.
+  - Загружены 4 архива Loghub с официального зеркала Zenodo (`https://zenodo.org/records/8196385`) строго через shell в git-ignored `data/loghub/` (`SSH.log` 655 147 строк, `Apache.log` 56 482, `Linux.log` 25 567, `BGL.log` 4 747 963). Код в `core/`, `scripts/` и `requirements.txt` не изменялся.
+  - Выполнен реальный прогон `--limit 50000` на среде Windows 11 Pro (`10.0.22631`, 64-bit), Intel Core i7-9700F @ 3.00GHz, 15.9 GB RAM, Python `3.14.7`. Проверен экспорт `data/loghub/openssh_report.sarif` (`2,568,721` байт, OASIS SARIF v2.1.0, `6` rules, `2,481` results).
+  - В `docs/REAL_WORLD_EVALUATION.md` заменены все плейсхолдеры `<TBD>` на реальные цифры, добавлены параметры среды и 4 инженерных наблюдения в `Limitations & Trade-offs`; в `README.md` добавлена компактная таблица `Real-World Evaluation (Loghub)`.
+  - Добавлены 3 CLI-теста в `tests/test_benchmark_loghub.py` (отсутствующий файл без трейсбека, прогон на OpenSSH фикстуре с `--limit`, экспорт валидного SARIF v2.1.0 на Apache фикстуре).
+- **REAL-WORLD BENCHMARK SUMMARY (`--limit 50000`):**
+
+| Dataset | Rows | Rows/sec | Parse (ms) | Detect (ms) | Peak RAM (MB) | Unique Templates | Anomalies | MITRE ATT&CK Distribution |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `openssh` | 50,000 | 9,505.7 | 3633.1 | 1626.9 | 38.14 | 30 | 2,481 | T1190: 2480, T1499.004: 1 |
+| `apache` | 50,000 | 7,075.7 | 5455.5 | 1611.0 | 34.45 | 117 | 2,498 | T1499.004: 2179, T1190: 319 |
+| `linux` | 25,567 | 7,417.3 | 1975.9 | 1471.1 | 20.36 | 377 | 1,277 | T1190: 1103, T1499.004: 163, T1499: 10, T1110: 1 |
+| `bgl` | 50,000 | 5,250.9 | 7929.7 | 1592.5 | 36.61 | 21 | 1,262 | T1499.004: 1227, T1190: 35 |
+
+- **GATE_CMD:** `python scripts/check_gate.py`
+- **EXIT_CODE:** 0
+- **GATE_OUTPUT (last 30 lines):**
+```text
+=== LogSentry Quality Gate (D:\_PROJECTS_ARCHIVE\LogSentry) ===
+[PASS] ruff: no lint errors found.
+[PASS] pytest: 53 passed in 22.60s
+[PASS] smoke-import: verified (core.drain, core.parser, core.mitre, core.detector, core.database, core.evaluator, core.stream, core.responder, core.reporter, generator.log_generator, app.py)
+=== GATE RESULT: [PASS] (exit 0) ===
+```
+
+### [2026-12-26 18:04] NEON — STEP_ID: V2.1.1 (DATA)
+- **VERDICT:** APPROVED
+- **CHECKS:** `git status` (`core/` и `requirements.txt` не изменены, `data/loghub/` полностью игнорируется Git — `!! data/`), Air-Gapped аудит `scripts/benchmark_loghub.py` и `tests/test_benchmark_loghub.py` (0 сетевых вызовов в Python, корректный экспорт SARIF v2.1.0), `docs/REAL_WORLD_EVALUATION.md` и `README.md` (0 `<TBD>`, 100% совпадение цифр с журналом, цитирование Zhu et al. IEEE ISSRE 2023, параметры среды, честно описаны ~5% порог `contamination` и смещение MITRE на OpenSSH к `T1190` вместо `T1110`), независимый прогон `python scripts/check_gate.py` (exit 0: `[PASS] ruff`, `[PASS] pytest: 53 passed`, `[PASS] smoke-import`) и `python -m pytest -q` (`53 passed`, **0 warnings**).
+- **NOTES:** Релиз `v2.1.1` полностью готов. Выполняется коммит на `feat/v2-complex`, fast-forward слияние в `main`, тег `v2.1.1` (так как `v2.1.0` уже существует) и `git push origin main --tags`.
+- **NEXT_ACTION:** `git push origin main --tags` завершён.

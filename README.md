@@ -208,6 +208,17 @@ python scripts/benchmark.py --json
 
 > **Engineering Takeaway:** Pure latency Z-Score fails completely (`F1 = 0.0000`) on low-latency `401/403` brute-force attacks and misses half of a combined `mixed_storm` (`Recall = 0.5000`). LogSentry v2.0 delivers a **`+0.3288` F1 gain** on `mixed_storm` (`0.6341` → `0.9629`), mines Drain templates in **~67–79 ms** for 100,000 events, accelerates ML detection by **~2.5x–2.85x**, and cuts peak Python RAM nearly in half to **~21.5 MB**.
 
+### Real-World Evaluation (Loghub)
+
+Offline measurements on real system logs from [Loghub](https://github.com/logpai/loghub) (Zhu et al., IEEE ISSRE 2023) using `scripts/benchmark_loghub.py --limit 50000` (see full methodology, environment specs, and trade-off analysis in [docs/REAL_WORLD_EVALUATION.md](docs/REAL_WORLD_EVALUATION.md)):
+
+| Dataset | Rows | Rows/sec | Parse (ms) | Detect (ms) | Peak RAM (MB) | Unique Templates | Anomalies | MITRE ATT&CK Distribution |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `openssh` | 50,000 | 9,505.7 | 3633.1 | 1626.9 | 38.14 | 30 | 2,481 | T1190: 2480, T1499.004: 1 |
+| `apache` | 50,000 | 7,075.7 | 5455.5 | 1611.0 | 34.45 | 117 | 2,498 | T1499.004: 2179, T1190: 319 |
+| `linux` | 25,567 | 7,417.3 | 1975.9 | 1471.1 | 20.36 | 377 | 1,277 | T1190: 1103, T1499.004: 163, T1499: 10, T1110: 1 |
+| `bgl` | 50,000 | 5,250.9 | 7929.7 | 1592.5 | 36.61 | 21 | 1,262 | T1499.004: 1227, T1190: 35 |
+
 ---
 
 ## ⚖️ Comparison: LogSentry vs ELK Stack vs Splunk
